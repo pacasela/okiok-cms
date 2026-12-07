@@ -187,10 +187,8 @@ okiok/
 │   ├── migrations/      # SQL-миграции
 │   └── seed/            # Seed SQL
 ├── public/              # Статика фронтенда (шрифты, иконки)
-├── apps/                # Вспомогательные сервисы (mobile-backend)
 ├── tests/               # Тесты (node --test)
-├── scripts/             # Утилиты (doctor.mjs)
-├── deploy/              # Конфиги для VPS (nginx, logrotate)
+├── scripts/             # Утилиты (doctor.mjs, setup.mjs)
 ├── dist/                # Сборка фронтенда (генерируется, не коммитить)
 ├── package.json
 └── README.md
