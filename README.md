@@ -4,6 +4,18 @@
 
 Установка **полностью ручная**: интерактивного установщика нет. Все шаги описаны ниже.
 
+## Быстрый старт
+
+```bash
+npm install
+npm run setup   # создаст server/.env, применит миграции, загрузит seed и соберёт фронтенд
+npm start
+```
+
+Или одной командой: `start.cmd` (Windows) / `./start.sh` (Linux/macOS) — скрипт сам установит зависимости, подготовит базу и запустит сервер на `http://localhost:3021/`.
+
+`npm run setup` требует настроенный `DATABASE_URL` в `server/.env` (см. раздел 3). Если базы ещё нет, скрипт покажет точные шаги.
+
 ## 1. Требования
 
 - **Node.js** 20.x или новее (`node -v`)
@@ -178,7 +190,7 @@ okiok/
 ├── apps/                # Вспомогательные сервисы (mobile-backend)
 ├── tests/               # Тесты (node --test)
 ├── scripts/             # Утилиты (doctor.mjs)
-├── deploy/              # Конфиги для VPS (nginx, systemd, cron)
+├── deploy/              # Конфиги для VPS (nginx, logrotate)
 ├── dist/                # Сборка фронтенда (генерируется, не коммитить)
 ├── package.json
 └── README.md

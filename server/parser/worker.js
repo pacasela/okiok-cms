@@ -10,7 +10,7 @@
 //   pm2 start server/parser/worker.js --name parser --cron-restart "0 0 * * *"
 // =========================================================
 
-import 'dotenv/config';
+import '../env.js';
 import puppeteer from 'puppeteer-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 

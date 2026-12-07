@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../env.js';
 import pool from '../db.js';
 import { slugify, uniqueSlug } from '../utils/slugify.js';
 import bcrypt from 'bcryptjs';

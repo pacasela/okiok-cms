@@ -93,3 +93,5 @@ server/uploads/*
 *.bak
 *.bak_pre_final
 
+!server/.env.example
+server/.seeded

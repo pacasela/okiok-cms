@@ -17,7 +17,8 @@
     "doctor": "node scripts/doctor.mjs",
     "parser": "node server/parser/worker.js",
     "parser:once": "node server/parser/worker.js --once",
-    "pwa:build": "vite build"
+    "pwa:build": "vite build",
+    "setup": "node scripts/setup.mjs"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

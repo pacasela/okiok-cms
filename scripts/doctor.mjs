@@ -133,13 +133,12 @@ async function main() {
 
   // .env
   const envFile = readEnvFile();
-  const installed = fs.existsSync(MARKER_PATH);
   if (!envFile) {
     add(
       'warn',
       'server/.env',
-      'файла нет — при запуске откроется браузерный установщик',
-      'Это нормально для первой установки. Запустите npm start и откройте /install.'
+      'файла нет',
+      'Скопируйте server/.env.example в server/.env и заполните DATABASE_URL и JWT_SECRET.'
     );
   } else {
     const dbUrl = envFile.DATABASE_URL || '';
@@ -152,16 +151,9 @@ async function main() {
       envOk
         ? `DATABASE_URL=${maskDatabaseUrl(dbUrl)}, JWT_SECRET задан`
         : 'DATABASE_URL или JWT_SECRET отсутствует/является заглушкой',
-      envOk ? '' : 'Удалите server/.env и запустите npm start — установщик создаст его заново.'
+      envOk ? '' : 'Заполните server/.env по образцу server/.env.example.'
     );
   }
-
-  add(
-    installed ? 'ok' : 'warn',
-    'Статус установки',
-    installed ? 'server/.installed найден' : 'маркер установки отсутствует',
-    installed ? '' : 'CMS ещё не установлена — запустите npm start и пройдите установку в браузере.'
-  );
 
   // Порт
   const port = Number(envFile?.PORT || process.env.PORT || 3021);
