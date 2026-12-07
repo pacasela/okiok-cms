@@ -1,0 +1,22 @@
+[Unit]
+Description=OkiOk PostgreSQL daily backup (pg_dump, 30-day retention)
+Documentation=file:/opt/board/docs/GIT-HISTORY-SECRETS.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/board
+Environment=BACKUP_DIR=/var/backups/okiok-db
+Environment=RETENTION_DAYS=30
+ExecStart=/usr/bin/env bash /opt/board/scripts/backup-db.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=/var/backups/okiok-db /opt/board
+
+[Install]
+WantedBy=multi-user.target

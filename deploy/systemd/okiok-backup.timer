@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily OkiOk PostgreSQL backup at 03:17 UTC
+Documentation=file:/opt/board/README.md
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=okiok-backup.service
+
+[Install]
+WantedBy=timers.target

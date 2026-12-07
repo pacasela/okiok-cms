@@ -1,0 +1,29 @@
+/* Демонстрационный шаблон Aurora.
+   Подключается как обычный CSS после стилей движка, поэтому может
+   переопределять токены и точечно украшать интерфейс. */
+
+html[data-template='demo-aurora'] {
+  --radius: 22px;
+}
+
+html[data-template='demo-aurora'] body {
+  background-image:
+    radial-gradient(900px 420px at 12% -8%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 70%),
+    radial-gradient(700px 380px at 92% 0%, color-mix(in srgb, var(--primary-container) 22%, transparent), transparent 72%);
+  background-attachment: fixed;
+}
+
+html[data-template='demo-aurora'] header {
+  backdrop-filter: blur(10px);
+}
+
+html[data-template='demo-aurora'] .ok-card-main,
+html[data-template='demo-aurora'] .ok-panel {
+  box-shadow: 0 14px 40px rgba(9, 20, 38, 0.10);
+}
+
+@media (max-width: 760px) {
+  html[data-template='demo-aurora'] body {
+    background-attachment: scroll;
+  }
+}

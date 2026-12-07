@@ -1,0 +1,15 @@
+{
+  "id": "ads",
+  "name": "Реклама",
+  "version": "1.0.0",
+  "description": "Рекламные площадки, кампании, продвижение магазинов и всплывающие уведомления",
+  "backend": {
+    "entry": "backend/index.js",
+    "migrations": "migrations"
+  },
+  "frontend": {
+    "publicDir": "public",
+    "entry": "frontend.js",
+    "css": ["styles.css?v=2"]
+  }
+}

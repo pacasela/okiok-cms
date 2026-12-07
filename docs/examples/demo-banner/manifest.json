@@ -1,0 +1,11 @@
+{
+  "id": "demo-banner",
+  "name": "Demo Banner Module",
+  "type": "module",
+  "description": "Демонстрационный модуль: вставляет полосу-объявление в слот content.before и реагирует на смену маршрута.",
+  "author": "Developer Docs",
+  "entry": {
+    "script": "module.js"
+  },
+  "slots": ["content.before"]
+}

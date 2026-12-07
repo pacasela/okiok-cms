@@ -1,0 +1,95 @@
+node_modules/
+node_modules_bak/
+.expo/
+*.apk
+*.aab
+
+# Environment files (secrets)
+.env
+.env.*
+!.env.example
+!ssh.env.example
+ssh.env
+ssh.env.local
+server/.env
+server/.env.*
+
+# Secrets & private keys (никогда не коммитить)
+ssh/
+*.pem
+*.key
+*.p12
+server/.sensitive-key
+
+# Build output & logs / backups (могут содержать данные и секреты)
+dist/
+backups/
+server/logs/
+*.log
+*.dump
+npm-debug.log*
+
+# Временные/мусорные каталоги и артефакты
+deploy_temp/
+backup_temp/
+screenshots/
+stick/
+/mobile/
+*.zip
+*.tar.gz
+*.tsbuildinfo
+.vite/
+
+# Мусор, который попадал в рабочее дерево и мог уехать через `git add -A`.
+# См. scripts/deploy_server.py (whitelist путей вместо `git add -A`).
+overview-data.json
+.dump-overview*.json
+.tmp_*
+tmp_*
+dist_old/
+backup-fonts-*/
+demo-vibe-*.html
+taxi.html
+__pycache__/
+*.pyc
+*.pyo
+server/uploads/video/
+*.dump
+*.sql.gz
+
+# Локальные хуки/снимки аналитики
+.opencode/tmp/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# ─── Android ────────────────────────────────────────────────────────────────
+# Gradle
+.gradle/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+*.hprof
+
+# Signing keys & secrets (НИКОГДА не коммитить)
+*.jks
+*.keystore
+keystore.properties
+android/keystore.properties
+android/app/*.jks
+android/app/*.keystore
+
+# Uploaded user content (never commit)
+server/uploads/*
+!server/uploads/.gitkeep
+*.bak
+*.bak_pre_final
+

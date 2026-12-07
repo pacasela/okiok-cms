@@ -1,0 +1,12 @@
+# Резервный вариант ежедневного бэкапа, если systemd-таймер не используется.
+# АКТИВИРОВАТЬ ТОЛЬКО ОДИН ИЗ ДВУХ МЕХАНИЗМОВ (systemd timer ИЛИ cron),
+# иначе дампы будут создаваться дважды в день.
+#
+#   cp deploy/cron/okiok-backup /etc/cron.d/okiok-backup
+#   chmod 644 /etc/cron.d/okiok-backup
+#   systemctl disable --now okiok-backup.timer   # если таймер включён
+#   # затем раскомментировать строку ниже:
+#
+# SHELL=/bin/bash
+# PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# 17 3 * * * root /usr/bin/env bash /opt/board/scripts/backup-db.sh >> /var/log/okiok-backup.log 2>&1

@@ -1,0 +1,525 @@
+/* Ads module styles — scoped to .ad- / [data-ad-module] */
+
+.ad-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--muted, #667085);
+  background: color-mix(in srgb, var(--low, #f3f4f6) 90%, transparent);
+  border: 1px solid var(--outline, #e5e7eb);
+  line-height: 1.2;
+}
+
+/* =========================================================
+   Компактная карусель на главной.
+   Одна карточка: текст слева (~55%), изображение справа (~45%).
+   Высота зафиксирована, длинный текст обрезается многоточием.
+   ========================================================= */
+
+.ad-hero,
+.ad-strip {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--outline, #e5e7eb);
+  box-shadow: var(--shadow, 0 6px 18px rgba(16, 24, 40, 0.07));
+}
+
+.ad-hero {
+  height: 152px;
+  margin: 10px 0 6px;
+}
+
+.ad-hero__track,
+.ad-strip__track {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  transition: transform 320ms ease;
+  will-change: transform;
+}
+
+.ad-hero__slide,
+.ad-strip__slide {
+  flex: 0 0 100%;
+  min-width: 0;
+  height: 100%;
+}
+
+.ad-hero__inner {
+  display: grid;
+  /* Порядок DOM: content, media → изображение справа. */
+  grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.ad-hero__content,
+.ad-strip__content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ad-hero__content {
+  gap: 5px;
+  padding: 26px 18px 10px;
+}
+
+.ad-strip__content {
+  padding: 26px 14px 10px;
+}
+
+.ad-hero__content > .ad-badge,
+.ad-strip__content > .ad-badge {
+  position: absolute;
+  top: 9px;
+  left: 18px;
+}
+
+.ad-strip__content > .ad-badge {
+  left: 14px;
+}
+
+.ad-hero__title,
+.ad-strip__title {
+  margin: 0;
+  color: var(--text, #111827);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.ad-hero__title {
+  font-size: clamp(17px, 1.7vw, 20px);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.ad-hero__desc,
+.ad-strip__desc {
+  margin: 0;
+  color: var(--muted, #667085);
+  font-size: 12px;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.ad-hero__media,
+.ad-strip__media {
+  position: relative;
+  min-height: 0;
+  height: 100%;
+  background: var(--low, #f3f4f6);
+}
+
+.ad-hero__img,
+.ad-strip__img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+.ad-popup__cta {
+  align-self: flex-start;
+}
+
+.ad-hero .ad-hero__cta,
+.ad-strip .ad-strip__cta {
+  align-self: flex-start;
+  height: 27px;
+  min-height: 27px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+/* Компактные стрелки и точки поверх изображения, не перекрывают текст. */
+.ad-hero__controls,
+.ad-strip__controls {
+  position: absolute;
+  inset: auto 8px 8px auto;
+  left: auto;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface, #fff) 82%, transparent);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+
+.ad-hero__arrow,
+.ad-strip__arrow {
+  pointer-events: auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--outline, #e5e7eb);
+  background: color-mix(in srgb, var(--surface, #fff) 94%, transparent);
+  color: var(--text, #111827);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ad-hero__dots,
+.ad-strip__dots {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: transparent;
+  border: 0;
+}
+
+.ad-hero__dot,
+.ad-strip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background: color-mix(in srgb, var(--muted, #667085) 40%, transparent);
+  cursor: pointer;
+}
+
+.ad-hero__dot.is-active,
+.ad-strip__dot.is-active {
+  width: 14px;
+  background: var(--primary, #2563eb);
+}
+
+/* Дополнительный горизонтальный баннер: тоже без вертикальной раскладки. */
+.ad-strip {
+  height: 112px;
+  margin: 6px 0 10px;
+}
+
+.ad-strip__inner {
+  display: grid;
+  grid-template-columns: 40% minmax(0, 60%);
+  height: 100%;
+  min-height: 0;
+}
+
+.ad-strip__title {
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+/* В узком дополнительном баннере одна строка заголовка и описания. */
+.ad-strip__title,
+.ad-strip__desc {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+/* Баннер в узком сайдбаре объявления — отдельный компактный случай. */
+.ok-detail-side .ad-strip__inner {
+  grid-template-columns: 1fr;
+}
+
+.ok-detail-side .ad-strip,
+.ok-detail-side .ad-strip__media,
+.ok-detail-side .ad-strip__img {
+  height: auto;
+  min-height: 110px;
+}
+
+/* Мобильные: сохраняем горизонтальную композицию на 400 и 360 px. */
+@media (max-width: 640px) {
+  .ad-hero {
+    height: 146px;
+    margin: 8px 0 4px;
+  }
+
+  .ad-hero__inner {
+    grid-template-columns: minmax(0, 57fr) minmax(0, 43fr);
+  }
+
+  .ad-hero__content {
+    position: relative;
+    gap: 5px;
+    /* Метка вынесена в абсолют, чтобы не съедать высоту карточки. */
+    padding: 26px 10px 12px 13px;
+  }
+
+  .ad-hero__content > .ad-badge {
+    position: absolute;
+    top: 8px;
+    left: 13px;
+  }
+
+  .ad-hero__title {
+    font-size: 18px;
+    line-height: 1.1;
+  }
+
+  .ad-hero__desc {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  .ad-hero .ad-hero__cta {
+    height: 27px;
+    min-height: 27px;
+    padding: 0 9px;
+    border-radius: 8px;
+    font-size: 11.5px;
+  }
+
+  .ad-hero__controls,
+  .ad-strip__controls {
+    right: 5px;
+    bottom: 5px;
+    gap: 3px;
+    padding: 2px;
+  }
+
+  .ad-hero__arrow,
+  .ad-strip__arrow {
+    width: 20px;
+    height: 20px;
+    font-size: 14px;
+  }
+
+  .ad-hero__dots,
+  .ad-strip__dots {
+    gap: 3px;
+    padding: 2px 4px;
+  }
+
+  .ad-hero__dot,
+  .ad-strip__dot {
+    width: 5px;
+    height: 5px;
+  }
+
+  .ad-hero__dot.is-active,
+  .ad-strip__dot.is-active {
+    width: 11px;
+  }
+
+  .ad-strip {
+    height: 104px;
+    margin: 4px 0 8px;
+  }
+
+  .ad-strip__content {
+    padding: 26px 10px 8px;
+    gap: 5px;
+  }
+
+  .ad-strip__content > .ad-badge {
+    left: 10px;
+  }
+
+  .ad-strip .ad-strip__cta {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+}
+
+.ad-shop-badge {
+  display: inline-flex;
+  align-items: center;
+  margin: 4px 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--primary, #2563eb);
+  background: color-mix(in srgb, var(--primary, #2563eb) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary, #2563eb) 22%, transparent);
+  max-width: 100%;
+}
+
+.ad-popup {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 80;
+  width: min(360px, calc(100vw - 24px));
+}
+
+.ad-popup__card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 14px 14px 14px 12px;
+  border-radius: 16px;
+  background: var(--surface, #fff);
+  color: var(--text, #111827);
+  border: 1px solid var(--outline, #e5e7eb);
+  box-shadow: var(--shadow, 0 12px 30px rgba(16, 24, 40, 0.18));
+  position: relative;
+}
+
+.ad-popup__close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted, #667085);
+  cursor: pointer;
+}
+
+.ad-popup__image,
+.ad-popup__icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: var(--low, #f3f4f6);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted, #667085);
+  font-size: 20px;
+}
+
+.ad-popup__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-right: 18px;
+}
+
+.ad-popup__title {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.ad-popup__text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted, #667085);
+}
+
+.ad-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ad-admin__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ad-admin__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.ad-admin__card {
+  border: 1px solid var(--outline, #e5e7eb);
+  border-radius: 14px;
+  padding: 14px;
+  background: var(--surface, #fff);
+}
+
+.ad-admin__table-wrap {
+  overflow: auto;
+}
+
+.ad-admin table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ad-admin th,
+.ad-admin td {
+  padding: 10px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--outline, #e5e7eb);
+  vertical-align: top;
+}
+
+.ad-admin__row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ad-admin__form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.ad-admin__form .full {
+  grid-column: 1 / -1;
+}
+
+.ad-admin textarea.input {
+  min-height: 90px;
+  resize: vertical;
+}
+
+.ad-admin__muted {
+  color: var(--muted, #667085);
+  font-size: 12.5px;
+}
+
+@media (max-width: 760px) {
+  /* Карусель и горизонтальный баннер остаются горизонтальными на всех экранах. */
+  .ad-popup {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    bottom: calc(var(--bottom-nav-h, 72px) + 12px + env(safe-area-inset-bottom, 0px));
+  }
+  .ad-admin__form {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-hero__track,
+  .ad-strip__track {
+    transition: none;
+  }
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=OkiOk infrastructure health check (5xx/429, disk, cert, API, PM2)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/board
+ExecStart=/usr/bin/env bash /opt/board/scripts/monitor.sh
+TimeoutStartSec=2min
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

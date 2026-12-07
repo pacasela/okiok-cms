@@ -1,0 +1,889 @@
+/* =========================================================================
+   Единая классификация OkiOk — ТОЛЬКО scoped-стили ok-cls-*.
+
+   Ни одного жёстко заданного цвета: все значения берутся из токенов темы
+   (src/index.css). Поэтому модуль автоматически работает в светлой теме
+   (light/okiok) и обеих тёмных (graphite/gold, slate) без перезапуска React
+   и без сброса состояния формы: смена темы меняет лишь data-theme у <html>.
+   ========================================================================= */
+
+.ok-cls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 15px;
+}
+.ok-cls-grid.is-compact {
+  gap: 12px;
+}
+.ok-cls-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+}
+.ok-cls-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+/* Подпись, единица измерения, обязательность */
+.ok-cls-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.ok-cls-required {
+  color: var(--error);
+  font-weight: 700;
+}
+.ok-cls-unit {
+  margin-left: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.ok-cls-hint {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.ok-cls-error {
+  color: var(--error);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+/* Поля ввода: те же токены, что и у .ok-field из базовой темы */
+.ok-cls-field input:not([type='checkbox']),
+.ok-cls-field select,
+.ok-cls-search {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 11px 13px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  color-scheme: inherit;
+  transition: border-color var(--transition-fast, 150ms ease),
+              box-shadow var(--transition-fast, 150ms ease),
+              background var(--transition-fast, 150ms ease);
+}
+.ok-cls-field input::placeholder,
+.ok-cls-search::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.ok-cls-field input:hover:not(:disabled),
+.ok-cls-field select:hover:not(:disabled) {
+  border-color: var(--border-hover, var(--outline));
+}
+.ok-cls-field input:focus,
+.ok-cls-field select:focus,
+.ok-cls-search:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--focus-ring, var(--primary-container));
+  background: var(--card);
+}
+.ok-cls-field input.has-error,
+.ok-cls-field select.has-error,
+.ok-cls-search.has-error {
+  border-color: var(--error);
+}
+.ok-cls-field input:disabled,
+.ok-cls-field select:disabled {
+  background: var(--container);
+  color: var(--muted);
+  opacity: 0.8;
+  cursor: not-allowed;
+}
+
+/* Нативные option в тёмных темах не должны наследовать белый фон */
+.ok-cls-field select option,
+.ok-cls-search option {
+  background: var(--card);
+  color: var(--text);
+}
+
+/* Поиск по справочнику — компактнее основного селекта */
+.ok-cls-search {
+  min-height: 38px;
+  font-size: 13px;
+}
+
+/* Комбобокс справочника: одно поле + выпадающие подсказки. */
+.ok-cls-combo {
+  position: relative;
+  min-width: 0;
+}
+.ok-cls-combo::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+.ok-cls-combo-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 11px 34px 11px 13px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  color-scheme: inherit;
+  transition: border-color var(--transition-fast, 150ms ease),
+              box-shadow var(--transition-fast, 150ms ease),
+              background var(--transition-fast, 150ms ease);
+}
+.ok-cls-combo-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.ok-cls-combo-input:hover:not(:disabled) {
+  border-color: var(--border-hover, var(--outline));
+}
+.ok-cls-combo-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--focus-ring, var(--primary-container));
+  background: var(--card);
+}
+.ok-cls-combo-input.has-error {
+  border-color: var(--error);
+}
+.ok-cls-combo-input:disabled {
+  background: var(--container);
+  color: var(--muted);
+  opacity: 0.8;
+  cursor: not-allowed;
+}
+.ok-cls-combo-menu {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+.ok-cls-combo-option,
+.ok-cls-combo-empty {
+  width: 100%;
+  padding: 10px 11px;
+  border: 0;
+  border-radius: calc(var(--radius-sm, 13px) - 5px);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.3;
+  text-align: left;
+}
+.ok-cls-combo-option {
+  cursor: pointer;
+}
+.ok-cls-combo-option:hover,
+.ok-cls-combo-option.is-active {
+  background: var(--primary-container);
+}
+.ok-cls-combo-option.is-selected {
+  font-weight: 600;
+}
+.ok-cls-combo-empty {
+  color: var(--muted);
+  font-size: 13px;
+  cursor: default;
+}
+
+/* Диапазон: два поля и разделитель */
+.ok-cls-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ok-cls-range-sep {
+  color: var(--muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+/* Чипы (мультивыбор и компактный одиночный выбор) */
+.ok-cls-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ok-cls-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background var(--transition-fast, 150ms ease),
+              border-color var(--transition-fast, 150ms ease),
+              color var(--transition-fast, 150ms ease);
+}
+.ok-cls-chip:hover {
+  border-color: var(--border-hover, var(--primary));
+  background: var(--surface-hover, var(--low));
+}
+.ok-cls-chip.is-active {
+  border-color: var(--primary);
+  background: var(--primary-container);
+  color: var(--on-container, var(--primary));
+}
+.ok-cls-chip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Чекбокс: accent-color следует акценту темы */
+.ok-cls-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ok-cls-check input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--primary);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.ok-cls-check.has-error {
+  color: var(--error);
+}
+
+/* Переключатель (switch) — переиспользует токены чекбокса, но с «пилюлей». */
+.ok-cls-switch input[type='checkbox'] {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  flex-shrink: 0;
+  appearance: none;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--low);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ok-cls-switch input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.ok-cls-switch input[type='checkbox']:checked {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.ok-cls-switch input[type='checkbox']:checked::after {
+  background: var(--on-primary, var(--surface));
+  transform: translateX(18px);
+}
+.ok-cls-switch input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Адрес: структурированный объект из нескольких полей. */
+.ok-cls-address {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.ok-cls-address-part {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ok-cls-address-part input {
+  width: 100%;
+  min-width: 0;
+}
+.ok-cls-address-part:first-child {
+  grid-column: 1 / -1;
+}
+@media (max-width: 560px) {
+  .ok-cls-address {
+    grid-template-columns: 1fr;
+  }
+  .ok-cls-address-part:first-child {
+    grid-column: auto;
+  }
+}
+
+/* Состояние загрузки справочника — без «мигания» белым фоном */
+.ok-cls-field select:disabled::before {
+  color: var(--muted);
+}
+
+/* Предпросмотр мастера и загрузка видео */
+.ok-cls-preview-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.ok-cls-preview-video {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 3px 8px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--container);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.ok-cls-file-field input[type='file'] {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  color-scheme: inherit;
+  cursor: pointer;
+}
+.ok-cls-file-field input[type='file']::file-selector-button {
+  margin-right: 10px;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--primary-container);
+  color: var(--on-container, var(--primary));
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Административный конструктор классификации */
+.ok-cls-admin-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ok-cls-admin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ok-cls-admin-head h2 {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
+}
+.ok-cls-admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ok-cls-admin-tab {
+  padding: 8px 13px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--low);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ok-cls-admin-tab.is-active {
+  border-color: var(--primary);
+  background: var(--primary-container);
+  color: var(--on-container, var(--primary));
+}
+.ok-cls-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.ok-cls-admin-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-md, 16px);
+  background: var(--card);
+  color: var(--text);
+}
+.ok-cls-admin-card h3 {
+  margin-bottom: 8px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+}
+.ok-cls-admin-stat {
+  color: var(--primary);
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.ok-cls-admin-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.ok-cls-admin-form .is-wide {
+  grid-column: 1 / -1;
+}
+.ok-cls-admin-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ok-cls-admin-form input,
+.ok-cls-admin-form select,
+.ok-cls-admin-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 12px);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  color-scheme: inherit;
+}
+.ok-cls-admin-form textarea {
+  min-height: 64px;
+  resize: vertical;
+  font-family: inherit;
+}
+.ok-cls-admin-form input:focus,
+.ok-cls-admin-form select:focus,
+.ok-cls-admin-form textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--focus-ring, var(--primary-container));
+}
+.ok-cls-admin-form input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.ok-cls-admin-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  grid-column: 1 / -1;
+}
+.ok-cls-admin-checks label {
+  flex-direction: row;
+  align-items: center;
+  color: var(--text);
+  font-size: 12px;
+}
+.ok-cls-admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  grid-column: 1 / -1;
+}
+.ok-cls-admin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ok-cls-admin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 12px);
+  background: var(--low);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.ok-cls-admin-row-main {
+  flex: 1;
+  min-width: 160px;
+}
+.ok-cls-admin-row-main strong {
+  display: block;
+  color: var(--text);
+  font-weight: 700;
+}
+.ok-cls-admin-row-main small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.ok-cls-admin-badge {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--container);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+.ok-cls-admin-empty {
+  padding: 20px;
+  border: 1px dashed var(--outline);
+  border-radius: var(--radius-md, 16px);
+  color: var(--muted);
+  text-align: center;
+  font-size: 12.5px;
+}
+.ok-cls-admin-level {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 80px 1fr auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 12px);
+  background: var(--card);
+}
+.ok-cls-admin-level label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ok-cls-admin-level input,
+.ok-cls-admin-level select {
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid var(--outline);
+  border-radius: 9px;
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  color-scheme: inherit;
+}
+
+/* Мобильная раскладка: одно поле в ряд, диапазон не ломается */
+@media (max-width: 720px) {
+  .ok-cls-grid,
+  .ok-cls-grid.is-compact {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .ok-cls-field.is-wide {
+    grid-column: auto;
+  }
+  .ok-cls-field input:not([type='checkbox']),
+  .ok-cls-field select,
+  .ok-cls-combo-input {
+    min-height: 48px;
+    font-size: 16px; /* предотвращает зум на iOS */
+  }
+  .ok-cls-admin-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ok-cls-admin-level {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Визуальный конструктор сценариев публикации */
+.ok-scn-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.ok-scn-sidebar,
+.ok-scn-editor {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-md, 16px);
+  background: var(--card);
+  color: var(--text);
+}
+.ok-scn-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ok-scn-sidebar-head,
+.ok-scn-create {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.ok-scn-create {
+  padding-top: 12px;
+  border-top: 1px solid var(--outline);
+}
+.ok-scn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 420px;
+  overflow: auto;
+}
+.ok-scn-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ok-scn-list-item.is-active {
+  border-color: var(--primary);
+  background: var(--primary-container);
+  color: var(--on-container, var(--text));
+}
+.ok-scn-list-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+.ok-scn-list-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.ok-scn-status {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--low);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ok-scn-status.is-active {
+  background: var(--primary-container);
+  color: var(--on-container, var(--primary));
+}
+.ok-scn-status.is-archived {
+  opacity: 0.65;
+}
+.ok-scn-empty {
+  padding: 14px;
+  border: 1px dashed var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+.ok-scn-empty-large {
+  min-height: 260px;
+  display: grid;
+  place-items: center;
+}
+.ok-scn-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--outline);
+}
+.ok-scn-editor-head h3 {
+  margin: 2px 0;
+  font-size: 18px;
+}
+.ok-scn-editor-head p {
+  margin: 0;
+  font-size: 12px;
+}
+.ok-scn-editor-actions,
+.ok-scn-row-actions,
+.ok-scn-inline-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ok-scn-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin: 13px 0;
+}
+.ok-scn-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ok-scn-check input {
+  width: auto;
+}
+.ok-scn-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 13px;
+}
+.ok-scn-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ok-scn-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ok-scn-section-head h4 {
+  margin: 0;
+  font-size: 15px;
+}
+.ok-scn-section-head p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+}
+.ok-scn-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 11px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--low);
+}
+.ok-scn-drag {
+  color: var(--muted);
+  cursor: grab;
+  user-select: none;
+  line-height: 1;
+  padding-top: 7px;
+}
+.ok-scn-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ok-scn-row-grid,
+.ok-scn-photo-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 9px;
+}
+.ok-scn-wide {
+  grid-column: 1 / -1;
+}
+.ok-scn-json textarea {
+  min-height: 58px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.ok-scn-photo-form {
+  padding: 11px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-sm, 13px);
+  background: var(--low);
+}
+.ok-scn-hint {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.btn.btn-icon {
+  min-width: 34px;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.btn.btn-icon.is-danger {
+  color: var(--error, #c62828);
+}
+
+@media (max-width: 900px) {
+  .ok-scn-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ok-scn-list {
+    max-height: 260px;
+  }
+}
+
+@media (max-width: 560px) {
+  .ok-scn-editor-actions .btn,
+  .ok-scn-inline-add .btn {
+    flex: 1 1 100%;
+  }
+  .ok-scn-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ok-scn-drag {
+    display: none;
+  }
+  .ok-scn-row-actions {
+    justify-content: flex-end;
+  }
+  .ok-scn-wide {
+    grid-column: auto;
+  }
+}

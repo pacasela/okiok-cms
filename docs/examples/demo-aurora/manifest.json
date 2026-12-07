@@ -1,0 +1,12 @@
+{
+  "id": "demo-aurora",
+  "name": "Aurora Demo",
+  "type": "template",
+  "description": "Демонстрационный шаблон: акцентные токены и мягкое свечение шапки.",
+  "author": "Developer Docs",
+  "theme": "graphite",
+  "entry": {
+    "css": "theme.css",
+    "tokens": "tokens.json"
+  }
+}

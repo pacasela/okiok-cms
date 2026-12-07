@@ -1,0 +1,4 @@
+-keep class ru.okiok.mobile.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-dontwarn kotlinx.serialization.**
+-keepclassmembers class **$$serializer { *; }

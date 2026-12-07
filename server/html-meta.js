@@ -1,0 +1,413 @@
+// ---------------------------------------------------------------------------
+// Server-side meta for the SPA shell.
+//
+// Приложение — SPA, но поисковики и мессенджеры не выполняют JS так, как
+// браузер. Раньше все адреса отдавали один и тот же <title> и description,
+// поэтому объявления, категории и компании выглядели для них одной страницей.
+//
+// Здесь мы при отдаче index.html подставляем корректные title/description/
+// canonical/Open Graph и JSON-LD для конкретного URL, а неизвестные адреса
+// отдаём с HTTP 404 (а не 200), чтобы поисковик не плодил «мягкие 404».
+//
+// Модуль не трогает API и не влияет на работу SPA: клиент после гидратации
+// всё равно обновляет метаданные через useSEO.
+// ---------------------------------------------------------------------------
+import fs from 'node:fs';
+import pool from './db.js';
+import cache, { TTL } from './cache.js';
+
+const SITE = process.env.PUBLIC_SITE_URL || 'https://okiok.ru';
+const DEFAULT_TITLE = 'Городская витрина — объявления и магазины города';
+const DEFAULT_DESCRIPTION =
+  'Доска объявлений и социальная торговая площадка: товары, недвижимость, авто, услуги, магазины и видео-шопсы.';
+
+// Страницы, которые не должны попадать в индекс: личный кабинет, служебные
+// разделы и формы авторизации.
+const NOINDEX_PREFIXES = [
+  '/dashboard',
+  '/admin',
+  '/operator',
+  '/messages',
+  '/support',
+  '/wallet',
+  '/notifications',
+  '/auto-replies',
+  '/create',
+  '/edit/',
+  '/promote/',
+  '/signin',
+  '/signup',
+  '/forgot',
+  '/reset-password',
+  '/verify-email',
+  '/payment-success',
+  '/payment-error',
+  '/company/join/',
+  '/company/edit',
+  '/forum/topic/',
+  '/dashboard/company',
+];
+
+// Публичные статические маршруты (без параметров).
+const STATIC_ROUTES = new Map([
+  ['/', null],
+  ['/catalog', { title: 'Каталог категорий', description: 'Все категории объявлений: транспорт, недвижимость, электроника, работа, услуги и другие.' }],
+  ['/search', { title: 'Поиск объявлений', description: 'Поиск товаров и услуг по всей стране: фильтры по цене, городу и категории.' }],
+  ['/shops', { title: 'Шопсы — видео-витрины продавцов', description: 'Короткие вертикальные видео о товарах: смотрите, выбирайте и покупайте.' }],
+  ['/stores', { title: 'Магазины и компании', description: 'Каталог проверенных магазинов и компаний с рейтингами и отзывами.' }],
+  ['/forum', { title: 'Форум | OkiOk', description: 'Обсуждения и вопросы покупателей и продавцов OkiOk.' }],
+  ['/pricing', { title: 'Платные услуги и продвижение', description: 'Тарифы продвижения объявлений: больше показов, выше в выдаче, быстрее продажи.' }],
+  ['/rules', { title: 'Правила площадки', description: 'Правила размещения объявлений и поведения на площадке.' }],
+  ['/contacts', { title: 'Контакты', description: 'Связаться с поддержкой площадки.' }],
+  ['/offer', { title: 'Публичная оферта', description: 'Условия оказания информационных услуг.' }],
+  ['/privacy', { title: 'Политика конфиденциальности', description: 'Как мы собираем и защищаем персональные данные.' }],
+  ['/user-agreement', { title: 'Пользовательское соглашение', description: 'Условия использования площадки.' }],
+]);
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function truncate(text, max = 160) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1).trimEnd()}…`;
+}
+
+function absoluteUrl(pathOrUrl) {
+  if (!pathOrUrl) return null;
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  return `${SITE}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+}
+
+function formatPrice(price, currency) {
+  const value = Number(price);
+  if (!Number.isFinite(value) || value <= 0) return 'Цена договорная';
+  const formatted = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(value);
+  return `${formatted} ${currency === 'RUB' || !currency ? '₽' : currency}`;
+}
+
+/** Кэш «путь -> метаданные» на минуту: шаблон SPA запрашивается часто. */
+async function cached(key, ttl, loader) {
+  const hit = cache.get(`html-meta:${key}`);
+  if (hit !== undefined) return hit;
+  const value = await loader();
+  cache.set(`html-meta:${key}`, value, ttl);
+  return value;
+}
+
+async function getSiteSettings() {
+  return cached('settings', TTL.MEDIUM, async () => {
+    const { rows } = await pool.query(
+      'SELECT site_name, hero_title, hero_subtitle FROM site_settings WHERE id = 1'
+    );
+    return rows[0] || {};
+  });
+}
+
+async function metaForListing(slug) {
+  return cached(`listing:${slug}`, TTL.SHORT, async () => {
+    const { rows } = await pool.query(
+      `SELECT l.title, l.slug, l.description, l.price, l.currency, l.city, l.images,
+              l.updated_at, c.name AS category_name, co.name AS company_name
+         FROM listings l
+         LEFT JOIN categories c ON c.id = l.category_id
+         LEFT JOIN companies co ON co.id = l.company_id
+        WHERE l.slug = $1 AND l.status IN ('active','boosted') AND l.type = 'regular'
+        LIMIT 1`,
+      [slug]
+    );
+    const row = rows[0];
+    if (!row) return null;
+
+    const image = Array.isArray(row.images) && row.images.length ? absoluteUrl(row.images[0]) : null;
+    const price = formatPrice(row.price, row.currency);
+    const title = `${row.title} — ${price}${row.city ? `, ${row.city}` : ''} | OkiOk`;
+    const description = truncate(
+      row.description || `${row.title}${row.city ? ` в ${row.city}` : ''}. ${price}. Смотрите фото и подробности на OkiOk.`
+    );
+    const url = `${SITE}/product/${row.slug}`;
+
+    return {
+      title,
+      description,
+      image,
+      url,
+      status: 200,
+      type: 'product',
+      structuredData: {
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: row.title,
+        description: truncate(row.description, 500),
+        image: image || undefined,
+        url,
+        category: row.category_name || undefined,
+        offers: {
+          '@type': 'Offer',
+          price: Number(row.price) > 0 ? Number(row.price) : undefined,
+          priceCurrency: row.currency || 'RUB',
+          availability: 'https://schema.org/InStock',
+          url,
+        },
+        ...(row.company_name
+          ? { seller: { '@type': 'Organization', name: row.company_name } }
+          : {}),
+      },
+    };
+  });
+}
+
+async function metaForCategory(slug) {
+  return cached(`category:${slug}`, TTL.MEDIUM, async () => {
+    const { rows } = await pool.query(
+      'SELECT name, slug FROM categories WHERE slug = $1 AND is_active = true LIMIT 1',
+      [slug]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      title: `${row.name} — объявления в категории | OkiOk`,
+      description: truncate(`Объявления в категории «${row.name}»: актуальные предложения с фото, ценами и описанием.`),
+      url: `${SITE}/category/${row.slug}`,
+      status: 200,
+      type: 'website',
+    };
+  });
+}
+
+async function metaForCompany(slug) {
+  return cached(`company:${slug}`, TTL.MEDIUM, async () => {
+    const { rows } = await pool.query(
+      `SELECT name, slug, description, logo, cover_image, rating, reviews_count
+         FROM companies
+        WHERE slug = $1 AND is_active = true AND status = 'active'
+        LIMIT 1`,
+      [slug]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const image = absoluteUrl(row.cover_image || row.logo);
+    return {
+      title: `${row.name} — магазин на OkiOk`,
+      description: truncate(
+        row.description || `${row.name}: товары и объявления, рейтинг ${Number(row.rating || 0).toFixed(1)}, отзывы покупателей.`
+      ),
+      image,
+      url: `${SITE}/company/${row.slug}`,
+      status: 200,
+      type: 'website',
+      structuredData: {
+        '@context': 'https://schema.org',
+        '@type': 'Store',
+        name: row.name,
+        description: truncate(row.description, 500),
+        image: image || undefined,
+        url: `${SITE}/company/${row.slug}`,
+        ...(Number(row.reviews_count) > 0
+          ? {
+              aggregateRating: {
+                '@type': 'AggregateRating',
+                ratingValue: Number(row.rating),
+                reviewCount: Number(row.reviews_count),
+              },
+            }
+          : {}),
+      },
+    };
+  });
+}
+
+async function metaForStore(userId) {
+  return cached(`store:${userId}`, TTL.MEDIUM, async () => {
+    const { rows } = await pool.query(
+      `SELECT id, name, business_name, business_logo, business_description
+         FROM profiles WHERE id = $1 AND is_blocked = false LIMIT 1`,
+      [userId]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const name = row.business_name || row.name || 'Продавец';
+    return {
+      title: `${name} — объявления продавца | OkiOk`,
+      description: truncate(row.business_description || `Все объявления продавца ${name} на OkiOk.`),
+      image: absoluteUrl(row.business_logo),
+      url: `${SITE}/store/${row.id}`,
+      status: 200,
+      type: 'website',
+    };
+  });
+}
+
+/**
+ * Возвращает метаданные для конкретного пути.
+ * status = 404 означает, что такой страницы нет и её нельзя индексировать.
+ */
+export async function resolveMeta(pathname, hostname = '') {
+  const path = pathname !== '/' ? pathname.replace(/\/+$/, '') : '/';
+
+  // Поддомен магазина: company.okiok.ru → витрина компании.
+  const host = String(hostname).split(':')[0].toLowerCase();
+  if (host.endsWith('.okiok.ru') && host !== 'www.okiok.ru') {
+    const sub = host.slice(0, -'.okiok.ru'.length);
+    if (/^[a-z0-9][a-z0-9-]{1,30}$/.test(sub)) {
+      const r = await pool.query(
+        `SELECT c.slug, c.name, c.description
+           FROM company_domains d
+           JOIN companies c ON c.id = d.company_id
+          WHERE lower(d.subdomain) = $1 AND d.status = 'active'
+            AND (d.expires_at IS NULL OR d.expires_at > now())
+            AND c.is_active = true AND c.status = 'active'
+          LIMIT 1`,
+        [sub]
+      ).catch(() => ({ rows: [] }));
+      const shop = r.rows[0];
+      if (!shop) {
+        return {
+          title: 'Магазин не найден | OkiOk',
+          description: DEFAULT_DESCRIPTION,
+          url: `https://${host}/`,
+          status: 404,
+          noindex: true,
+        };
+      }
+      return {
+        title: `${shop.name} — магазин на OkiOk`,
+        description: shop.description || DEFAULT_DESCRIPTION,
+        url: `https://${host}/`,
+        status: 200,
+        shopSlug: shop.slug,
+        noindex: false,
+      };
+    }
+  }
+
+  const noindex = NOINDEX_PREFIXES.some((p) => path === p || path.startsWith(p));
+  if (noindex) {
+    return { title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 200, noindex: true };
+  }
+
+  // Результаты поиска не индексируем: комбинаций запросов бесконечно много,
+  // и они создают дубли категорий. Сама страница при этом доступна.
+  if (path === '/search') {
+    return {
+      title: 'Поиск объявлений | OkiOk',
+      description: 'Поиск товаров и услуг по всей стране: фильтры по цене, городу и категории.',
+      url: `${SITE}/search`,
+      status: 200,
+      noindex: true,
+    };
+  }
+
+  if (STATIC_ROUTES.has(path)) {
+    const staticMeta = STATIC_ROUTES.get(path);
+    if (!staticMeta) {
+      const settings = await getSiteSettings().catch(() => ({}));
+      const siteName = String(settings.site_name || '').trim();
+      // Название площадки в БД — «Объявления», и шаблон
+      // «Объявления — объявления и магазины» читался бы как ошибка.
+      // Для такого общего названия используем отдельный заголовок.
+      const isGenericName = !siteName || /^объявлени/i.test(siteName);
+      const title = isGenericName
+        ? 'Объявления и магазины — городская витрина OkiOk'
+        : `${siteName} — объявления, магазины и видео-шопсы`;
+      return {
+        title,
+        description: truncate(settings.hero_subtitle || DEFAULT_DESCRIPTION),
+        url: `${SITE}/`,
+        status: 200,
+      };
+    }
+    return { ...staticMeta, url: `${SITE}${path}`, status: 200 };
+  }
+
+  let m;
+  if ((m = path.match(/^\/product\/([^/]+)$/))) {
+    const meta = await metaForListing(decodeURIComponent(m[1])).catch(() => null);
+    return meta || { title: 'Объявление не найдено | OkiOk', description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 404, noindex: true };
+  }
+  if ((m = path.match(/^\/category\/([^/]+)$/))) {
+    const meta = await metaForCategory(decodeURIComponent(m[1])).catch(() => null);
+    return meta || { title: 'Категория не найдена | OkiOk', description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 404, noindex: true };
+  }
+  if ((m = path.match(/^\/company\/([^/]+)$/))) {
+    const meta = await metaForCompany(decodeURIComponent(m[1])).catch(() => null);
+    return meta || { title: 'Магазин не найден | OkiOk', description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 404, noindex: true };
+  }
+  if ((m = path.match(/^\/store\/([^/]+)$/))) {
+    const meta = await metaForStore(decodeURIComponent(m[1])).catch(() => null);
+    return meta || { title: 'Продавец не найден | OkiOk', description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 404, noindex: true };
+  }
+
+  return {
+    title: 'Страница не найдена | OkiOk',
+    description: DEFAULT_DESCRIPTION,
+    url: `${SITE}${path}`,
+    status: 404,
+    noindex: true,
+  };
+}
+
+/** Подставляет метаданные в HTML-шаблон сборки. */
+export function applyMeta(template, meta) {
+  const title = escapeHtml(meta.title || DEFAULT_TITLE);
+  const description = escapeHtml(meta.description || DEFAULT_DESCRIPTION);
+  const canonical = escapeHtml(meta.url || SITE + '/');
+
+  let html = template
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${description}" />`
+    );
+
+  // Open Graph / Twitter — заменяем значения, если теги уже есть.
+  html = html
+    .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${title}" />`)
+    .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:description" content="${description}" />`)
+    .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`);
+
+  const extra = [];
+  extra.push(`<link rel="canonical" href="${canonical}" />`);
+  extra.push(`<meta property="og:url" content="${canonical}" />`);
+  // Превью в мессенджерах: если у страницы нет своей картинки, показываем
+  // логотип площадки, а не пустой блок.
+  const ogImage =
+    meta.image || (meta.status === 200 && !meta.noindex ? `${SITE}/pwa-512x512.png` : null);
+  if (ogImage) {
+    const image = escapeHtml(ogImage);
+    extra.push(`<meta property="og:image" content="${image}" />`);
+    extra.push(`<meta name="twitter:image" content="${image}" />`);
+  }
+  if (meta.noindex) {
+    extra.push('<meta name="robots" content="noindex, nofollow" />');
+  }
+  if (meta.structuredData) {
+    // JSON.stringify уже экранирует кавычки; закрывающий </script> внутри
+    // строки мог бы оборвать тег, поэтому дополнительно экранируем "<".
+    const json = JSON.stringify(meta.structuredData).replace(/</g, '\\u003c');
+    extra.push(`<script type="application/ld+json">${json}</script>`);
+  }
+
+  return html.replace('</head>', `${extra.join('\n    ')}\n  </head>`);
+}
+
+/** Читает index.html из dist с проверкой mtime (переживает пересборку). */
+export function createTemplateReader(indexPath) {
+  let cachedHtml = null;
+  let cachedMtime = 0;
+
+  return function readTemplate() {
+    const stat = fs.statSync(indexPath);
+    const mtime = stat.mtimeMs;
+    if (cachedHtml && mtime === cachedMtime) return cachedHtml;
+    cachedHtml = fs.readFileSync(indexPath, 'utf8');
+    cachedMtime = mtime;
+    return cachedHtml;
+  };
+}

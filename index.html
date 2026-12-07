@@ -1,0 +1,71 @@
+﻿<!doctype html>
+<html lang="ru" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/pwa-192x192.png" />
+    <meta name="theme-color" content="#f9f9ff" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OkiOk — доска объявлений</title>
+    <meta name="description" content="OkiOk — современная доска объявлений и торговая площадка." />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('board_theme') || 'light';
+          var t = raw === 'okiok' ? 'light'
+            : (raw === 'gold' || raw === 'dark') ? 'graphite' : raw;
+          if (t !== 'light' && t !== 'graphite' && t !== 'slate') t = 'light';
+          document.documentElement.setAttribute('data-theme', t);
+          var colors = { light: '#f9f9ff', graphite: '#14161a', slate: '#1a222d' };
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', colors[t]);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="OkiOk" />
+    <meta property="og:description" content="Современная доска объявлений и торговая площадка." />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <div id="root">
+      <div id="boot-loader">
+        <div class="boot-inner">
+          <div class="boot-spinner"><span></span></div>
+          <div class="boot-text">Загрузка...</div>
+        </div>
+      </div>
+      <style id="boot-loader-style">
+        @keyframes siteSpin { to { transform: rotate(360deg); } }
+        #boot-loader {
+          position: fixed;
+          inset: 0;
+          z-index: 9999;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: var(--surface, #f9f9ff);
+        }
+        #boot-loader .boot-inner { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+        #boot-loader .boot-spinner { position: relative; width: 56px; height: 56px; }
+        #boot-loader .boot-spinner span {
+          position: absolute;
+          inset: 0;
+          border-radius: 9999px;
+          border: 3px solid var(--container, #e6e8f0);
+          border-top-color: var(--primary, #415f91);
+          animation: siteSpin 1s linear infinite;
+        }
+        #boot-loader .boot-text {
+          color: var(--text, #191c20);
+          font-family: Inter, system-ui, sans-serif;
+          font-size: 14px;
+          font-weight: 500;
+        }
+      </style>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+    <script src="/registerSW.js?v=9"></script>
+  </body>
+</html>

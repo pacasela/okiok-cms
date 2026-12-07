@@ -1,0 +1,153 @@
+import type { LegacyAnyArray } from '@/lib/legacyTypes';
+import { useEffect, useState } from 'react';
+import { Link2, Unlink, Check, Copy, MessageCircle } from 'lucide-react';
+import { toast } from '@/components/Toast';
+import { getMaxLinkStatus, startMaxLink, unlinkMax, getMaxNotificationSettings, saveMaxNotificationSettings } from '@/lib/api';
+import { cn, getErrorMessage } from '@/lib/utils';
+
+export function MaxNotificationSettingsPanel() {
+  const [linked, setLinked] = useState(false);
+  const [accounts, setAccounts] = useState<LegacyAnyArray>([]);
+  const [settings, setSettings] = useState<{ max_enabled: boolean; categories: Record<string, boolean> }>({ max_enabled: false, categories: {} });
+  const [loading, setLoading] = useState(true);
+  const [linkInfo, setLinkInfo] = useState<{ code: string; instructions: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    try {
+      const status = await getMaxLinkStatus();
+      setLinked(status.linked);
+      setAccounts(status.accounts ?? []);
+      const s = await getMaxNotificationSettings();
+      setSettings({ max_enabled: !!s.max_enabled, categories: s.categories ?? {} });
+    } catch { /* ignore */ }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  async function handleLink() {
+    try {
+      const info = await startMaxLink();
+      setLinkInfo(info);
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Ошибка'));
+    }
+  }
+
+  async function handleUnlink() {
+    try {
+      await unlinkMax();
+      setLinked(false);
+      setAccounts([]);
+      setLinkInfo(null);
+      toast.success('MAX отвязан');
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Ошибка'));
+    }
+  }
+
+  async function copyCode() {
+    if (!linkInfo) return;
+    try {
+      await navigator.clipboard.writeText(linkInfo.code);
+      toast.success('Код скопирован');
+    } catch { /* ignore */ }
+  }
+
+  async function save() {
+    setSaving(true);
+    try {
+      await saveMaxNotificationSettings({ max_enabled: settings.max_enabled, categories: settings.categories });
+      toast.success('Настройки MAX сохранены');
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Ошибка'));
+    }
+    setSaving(false);
+  }
+
+  if (loading) return <div className="h-40 animate-pulse rounded-xl bg-ink-800/60" />;
+
+  const primary = accounts.find((a) => a.is_primary) ?? accounts[0];
+
+  return (
+    <div className="card p-5">
+      <h3 className="mb-4 font-semibold text-cream-50">Уведомления в MAX</h3>
+
+      {/* Linking */}
+      <div className="mb-5 rounded-xl border border-white/10 bg-ink-800/40 p-4">
+        {linked && primary ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/15 text-blue-400">
+                <Link2 size={18} />
+              </div>
+              <div>
+                <p className="flex items-center gap-1.5 text-sm font-semibold text-cream-50">
+                  <Check size={14} className="text-emerald-400" /> Подключено
+                </p>
+                <p className="text-xs text-cream-100/70">
+                  {primary.max_username || primary.max_first_name || 'MAX пользователь'}
+                </p>
+              </div>
+            </div>
+            <button onClick={handleUnlink} className="btn-secondary shrink-0">
+              <Unlink size={16} /> Отвязать
+            </button>
+          </div>
+        ) : (
+          <div>
+            {linkInfo ? (
+              <div>
+                <p className="mb-2 text-sm text-cream-100/80">Найдите нашего бота в MAX и отправьте код:</p>
+                <div className="mb-2 flex items-center gap-2 rounded-lg bg-ink-900 p-3">
+                  <code className="flex-1 break-all font-mono text-sm text-blue-400">{linkInfo.code}</code>
+                  <button onClick={copyCode} className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-cream-100/70 hover:text-blue-400">
+                    <Copy size={14} />
+                  </button>
+                </div>
+                <p className="whitespace-pre-wrap text-xs text-cream-100/60">{linkInfo.instructions}</p>
+                <button onClick={() => setLinkInfo(null)} className="btn-secondary mt-3">Скрыть</button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-cream-100/70">
+                    <MessageCircle size={18} />
+                  </div>
+                  <div>
+                    <p className="text-sm font-medium text-cream-100/80">MAX не подключён</p>
+                    <p className="text-xs text-cream-100/50">Привяжите аккаунт, чтобы получать уведомления</p>
+                  </div>
+                </div>
+                <button onClick={handleLink} className="btn-primary shrink-0">
+                  <Link2 size={16} /> Привязать
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Toggle */}
+      <label className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-800/40 p-3">
+        <div>
+          <p className="text-sm font-medium text-cream-50">Получать уведомления в MAX</p>
+          <p className="text-xs text-cream-100/60">Общий переключатель канала</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setSettings({ ...settings, max_enabled: !settings.max_enabled })}
+          aria-pressed={settings.max_enabled}
+          className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', settings.max_enabled ? 'bg-blue-500' : 'bg-white/15')}
+        >
+          <span className={cn('absolute top-1 h-5 w-5 rounded-full bg-white transition-all', settings.max_enabled ? 'left-6' : 'left-1')} />
+        </button>
+      </label>
+
+      <button onClick={save} disabled={saving} className="btn-primary w-full sm:w-auto">
+        {saving ? 'Сохранение...' : 'Сохранить настройки'}
+      </button>
+    </div>
+  );
+}
