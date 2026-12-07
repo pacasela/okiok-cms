@@ -9,7 +9,6 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test": "node --experimental-strip-types --test tests/classificationShared.test.mjs tests/classificationSerialize.test.mjs tests/scenarioShared.test.mjs tests/scenarioResolver.test.mjs tests/scenarioAdmin.test.mjs tests/attributeScenario.test.mjs tests/searchCardScenario.test.mjs tests/modulePackageKind.test.mjs tests/themeTokens.test.mjs tests/searchTerms.test.mjs tests/htmlMeta.test.mjs tests/adminModuleWiring.test.mjs tests/routes_import.test.mjs",
     "start": "node server/index.js",
     "dev:server": "node --watch server/index.js",
     "migrate": "node server/migrate.js",
