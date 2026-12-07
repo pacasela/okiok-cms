@@ -192,6 +192,7 @@ okiok/
 | `NODE_ENV` | нет | `production` / `development` |
 | `DATABASE_URL` | да | Строка подключения PostgreSQL |
 | `JWT_SECRET` | да | Секрет подписи JWT (случайная строка) |
+| `PUBLIC_SITE_URL` | нет | Публичный адрес сайта для canonical/OG/sitemap (по умолчанию `https://okiok.ru`) |
 | `CORS_ORIGIN` | нет | Список origin через запятую |
 | `UPLOAD_DIR` | нет | Каталог загрузок (по умолчанию `server/uploads`) |
 | `COOKIE_SECURE` | нет | `true` для HTTPS-only cookies |
