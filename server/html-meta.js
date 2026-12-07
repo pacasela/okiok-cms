@@ -370,22 +370,55 @@ export function applyMeta(template, meta) {
   html = html
     .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${title}" />`)
     .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:description" content="${description}" />`)
-    .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`);
+    .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`)
+    .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${title}" />`)
+    .replace(/<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:description" content="${description}" />`)
+    .replace(
+      /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="robots" content="${meta.noindex ? 'noindex, nofollow' : 'index, follow'}" />`
+    );
 
   const extra = [];
-  extra.push(`<link rel="canonical" href="${canonical}" />`);
-  extra.push(`<meta property="og:url" content="${canonical}" />`);
+  // Если в шаблоне не было какого-то OG-тега, добавляем его.
+  if (!/<meta\s+property="og:title"/i.test(html)) {
+    extra.push(`<meta property="og:title" content="${title}" />`);
+  }
+  if (!/<meta\s+property="og:description"/i.test(html)) {
+    extra.push(`<meta property="og:description" content="${description}" />`);
+  }
+  if (!/<meta\s+property="og:type"/i.test(html)) {
+    extra.push(`<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`);
+  }
+  const setOrPush = (re, tag) => {
+    if (re.test(html)) html = html.replace(re, tag);
+    else extra.push(tag);
+  };
+  setOrPush(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${canonical}" />`);
+  setOrPush(/<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:url" content="${canonical}" />`);
   // Превью в мессенджерах: если у страницы нет своей картинки, показываем
   // логотип площадки, а не пустой блок.
   const ogImage =
     meta.image || (meta.status === 200 && !meta.noindex ? `${SITE}/pwa-512x512.png` : null);
   if (ogImage) {
     const image = escapeHtml(ogImage);
-    extra.push(`<meta property="og:image" content="${image}" />`);
-    extra.push(`<meta name="twitter:image" content="${image}" />`);
-  }
-  if (meta.noindex) {
-    extra.push('<meta name="robots" content="noindex, nofollow" />');
+    const hasOgImage = /<meta\s+property="og:image"/i.test(html);
+    const hasTwitterImage = /<meta\s+name="twitter:image"/i.test(html);
+    if (hasOgImage) {
+      html = html.replace(
+        /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:image" content="${image}" />`
+      );
+    } else {
+      extra.push(`<meta property="og:image" content="${image}" />`);
+    }
+    if (hasTwitterImage) {
+      html = html.replace(
+        /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="twitter:image" content="${image}" />`
+      );
+    } else {
+      extra.push(`<meta name="twitter:image" content="${image}" />`);
+    }
   }
   if (meta.structuredData) {
     // JSON.stringify уже экранирует кавычки; закрывающий </script> внутри

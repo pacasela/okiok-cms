@@ -77,6 +77,11 @@ router.patch(
     const row = current.rows[0] || {};
 
     const updates = {};
+    // Нормализуем числовые настройки поиска до записи в БД (CHECK 1..10).
+    if (req.body && req.body.search_min_query_length !== undefined) {
+      const n = Number.parseInt(req.body.search_min_query_length, 10);
+      req.body.search_min_query_length = Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 2;
+    }
     // Секретные поля не отдаются публичным GET /api/settings, поэтому админ-форма
     // при сохранении присылает им пустую строку — такое значение означает
     // «не менять», чтобы не затереть сохранённый токен/пароль.
