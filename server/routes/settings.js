@@ -67,6 +67,11 @@ router.patch(
       'smtp_from_name',
       'mail_enabled',
       'shop_domains_enabled',
+      // Умный поиск (миграция 107)
+      'search_smart_enabled',
+      'search_typo_tolerance',
+      'search_min_query_length',
+      'search_synonyms',
     ];
     const current = await pool.query('SELECT * FROM site_settings WHERE id = 1');
     const row = current.rows[0] || {};
@@ -104,6 +109,8 @@ router.patch(
     );
     // Инвалидируем кэш настроек — чтобы клиент сразу получил свежие значения.
     cache.del('settings:singleton');
+    // Настройки поиска кэшируются отдельно в listings.js.
+    cache.del('search:settings');
     // Сбрасываем кэш флага поддоменов —否则 выключение не подхватится сразу.
     invalidateShopDomainsEnabled();
     // Сбрасываем кэш SMTP-настроек в mailer, если менялись почтовые ключи.

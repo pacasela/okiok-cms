@@ -222,9 +222,8 @@ export function ShopsViewer({
 
   async function handleShare() {
     if (!item) return;
-    // Роутер читает window.location.hash, поэтому ссылка должна быть
-    // hash-URL: без «#/» открытие ведёт на несуществующий путь /shops.
-    const url = `${window.location.origin}/#/shops?story=${item.id}`;
+    // History API: обычный URL вида /shops?story=… открывается напрямую.
+    const url = `${window.location.origin}/shops?story=${item.id}`;
     try {
       if (navigator.share) {
         await navigator.share({ title: item.caption || 'Шопс', url });

@@ -25,7 +25,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
-import { navigate, useRouter } from '@/lib/router';
+import { navigate, useRouter, getCurrentPath } from '@/lib/router';
 import { useTheme } from '@/lib/theme';
 import { cn, formatPrice } from '@/lib/utils';
 import type { SiteSettings, Category } from '@/lib/types';
@@ -339,7 +339,7 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
                       <button
                         type="button"
                         onClick={() => {
-                          const isOnCompany = window.location.hash.includes('/dashboard/company');
+                          const isOnCompany = getCurrentPath().includes('/dashboard/company');
                           go(isOnCompany ? '/dashboard' : '/dashboard/company');
                         }}
                         className="flex w-full items-center gap-3 border-b border-[var(--outline)] px-5 py-3 transition-colors hover:bg-[var(--container)]"
@@ -348,7 +348,7 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
                         <div className="min-w-0 flex-1 text-left">
                           <p className="text-xs text-[var(--muted)]">Переключить</p>
                           <p className="text-sm font-semibold text-[var(--primary)]">
-                            {window.location.hash.includes('/dashboard/company')
+                            {getCurrentPath().includes('/dashboard/company')
                               ? 'Перейти к физлицу'
                               : 'Перейти к компании'}
                           </p>

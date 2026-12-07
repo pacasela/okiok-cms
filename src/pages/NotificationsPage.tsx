@@ -10,6 +10,7 @@ import { AppLayout } from '@/components/AppLayout';
 import type { Category, SiteSettings, Notification } from '@/lib/types';
 import { formatDateTime, cn } from '@/lib/utils';
 import { useSEO } from '@/lib/seo';
+import { navigate } from '@/lib/router';
 
 const PAGE_SIZE = 50;
 
@@ -57,7 +58,7 @@ export function NotificationsPage({ settings, categories, onSearch }: Notificati
       setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
       setUnread((c) => Math.max(0, c - 1));
     }
-    if (n.link) window.location.hash = n.link;
+    if (n.link) navigate(n.link);
   }
 
   async function handleReadAll() {

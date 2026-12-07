@@ -276,7 +276,8 @@ export function useModuleTransform<T>(name: string, value: T): T {
 }
 
 export function getRoute() {
-  const raw = typeof window === 'undefined' ? '/' : window.location.hash.slice(1) || '/';
+  // History API: путь и query берём из pathname/search; hash оставляем для совместимости.
+  const raw = typeof window === 'undefined' ? '/' : `${window.location.pathname}${window.location.search}`;
   const [pathPart, queryPart] = raw.split('?');
   return {
     path: pathPart || '/',

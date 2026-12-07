@@ -1182,6 +1182,28 @@ function AdminCategories({ categories, refresh }: { categories: Category[]; refr
 }
 
 // =================== Settings ===================
+/** Синонимы из JSONB/строки -> текст «ключ = значение, значение». */
+function synonymsToText(raw: SiteSettings['search_synonyms']): string {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw;
+  return Object.entries(raw)
+    .map(([key, values]) => `${key} = ${Array.isArray(values) ? values.join(', ') : values}`)
+    .join('\n');
+}
+
+/** Текст «ключ = значение, значение» -> объект для JSONB. */
+function parseSynonymsText(text: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const [left, right] = line.split('=');
+    const key = left?.trim().toLowerCase();
+    if (!key || !right) continue;
+    const values = right.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
+    if (values.length) out[key] = [...new Set(values)];
+  }
+  return out;
+}
+
 function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; refresh: () => void }) {
   const [form, setForm] = useState({
     site_name: settings?.site_name ?? '',
@@ -1215,6 +1237,10 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
   );
   const [mailEnabled, setMailEnabled] = useState(settings?.mail_enabled ?? false);
   const [shopDomainsEnabled, setShopDomainsEnabled] = useState(settings?.shop_domains_enabled ?? true);
+  const [searchSmart, setSearchSmart] = useState(settings?.search_smart_enabled ?? true);
+  const [searchTypos, setSearchTypos] = useState(settings?.search_typo_tolerance ?? true);
+  const [searchMinLength, setSearchMinLength] = useState(settings?.search_min_query_length ?? 2);
+  const [searchSynonyms, setSearchSynonyms] = useState(synonymsToText(settings?.search_synonyms));
   const [testEmail, setTestEmail] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1251,6 +1277,10 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
       setRequireEmailVerification(settings.require_email_verification ?? false);
       setMailEnabled(settings.mail_enabled ?? false);
       setShopDomainsEnabled(settings.shop_domains_enabled ?? true);
+      setSearchSmart(settings.search_smart_enabled ?? true);
+      setSearchTypos(settings.search_typo_tolerance ?? true);
+      setSearchMinLength(settings.search_min_query_length ?? 2);
+      setSearchSynonyms(synonymsToText(settings.search_synonyms));
     }
   }, [settings]);
 
@@ -1280,6 +1310,10 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
         delivery_provider: form.delivery_provider,
         mail_enabled: mailEnabled,
         shop_domains_enabled: shopDomainsEnabled,
+        search_smart_enabled: searchSmart,
+        search_typo_tolerance: searchTypos,
+        search_min_query_length: searchMinLength,
+        search_synonyms: parseSynonymsText(searchSynonyms),
         smtp_host: form.smtp_host,
         smtp_port: form.smtp_port,
         smtp_secure: form.smtp_secure,
@@ -1451,6 +1485,88 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
                 )}
               />
             </button>
+          </div>
+        </div>
+
+        {/* ===== Умный поиск ===== */}
+        <div className="border-t border-white/10 pt-4">
+          <h3 className="mb-3 font-display text-lg text-cream-50">Умный поиск</h3>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-4 rounded-lg bg-white/5 p-4">
+              <div>
+                <p className="font-medium text-cream-50">Разбивать запрос на слова и искать по релевантности</p>
+                <p className="text-xs text-cream-100/70">
+                  Все слова должны найтись (в заголовке, описании или категории), а совпадения
+                  в заголовке поднимаются выше. Синонимы учитываются.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSearchSmart((v) => !v)}
+                aria-pressed={searchSmart}
+                className={cn(
+                  'relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                  searchSmart ? 'bg-gold-400' : 'bg-white/15'
+                )}
+              >
+                <span
+                  className={cn(
+                    'absolute top-1 h-5 w-5 rounded-full bg-white transition-all',
+                    searchSmart ? 'left-6' : 'left-1'
+                  )}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-lg bg-white/5 p-4">
+              <div>
+                <p className="font-medium text-cream-50">Прощать опечатки</p>
+                <p className="text-xs text-cream-100/70">
+                  Нечёткое совпадение (pg_trgm): «телефо» найдёт «телефон». Работает только вместе
+                  с умным поиском.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSearchTypos((v) => !v)}
+                aria-pressed={searchTypos}
+                className={cn(
+                  'relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                  searchTypos ? 'bg-gold-400' : 'bg-white/15'
+                )}
+              >
+                <span
+                  className={cn(
+                    'absolute top-1 h-5 w-5 rounded-full bg-white transition-all',
+                    searchTypos ? 'left-6' : 'left-1'
+                  )}
+                />
+              </button>
+            </div>
+
+            <div>
+              <label className="label">Минимальная длина слова запроса</label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={searchMinLength}
+                onChange={(e) => setSearchMinLength(Number(e.target.value))}
+                className="input max-w-[160px]"
+              />
+            </div>
+
+            <div>
+              <label className="label">Синонимы (по строкам: слово = синоним, синоним)</label>
+              <textarea
+                value={searchSynonyms}
+                onChange={(e) => setSearchSynonyms(e.target.value)}
+                rows={4}
+                className="input font-mono text-sm"
+                placeholder={'телефон = смартфон, мобильник\nавто = машина'}
+              />
+            </div>
           </div>
         </div>
 

@@ -7,6 +7,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROUTES_DIR = path.join(ROOT, 'server', 'routes');
 
+// Тесты не должны зависеть от server/.env: модули читают секреты при импорте.
+process.env.JWT_SECRET ||= 'test-only-secret-not-for-production-0123456789';
+process.env.DATABASE_URL ||= 'postgres://test:test@localhost:5432/test';
+
 const routeFiles = fs.readdirSync(ROUTES_DIR)
   .filter((name) => name.endsWith('.js'))
   .sort();

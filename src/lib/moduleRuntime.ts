@@ -61,7 +61,9 @@ let currentTemplate: SiteRuntimeTemplateInfo | null = null;
 let templateSettings: Record<string, unknown> = {};
 
 export function getRoute(): SiteRuntimeRoute {
-  const raw = typeof window === 'undefined' ? '/' : window.location.hash.slice(1) || '/';
+  // History API: путь и query берём из pathname/search; hash оставляем для
+  // совместимости и якорей на странице.
+  const raw = typeof window === 'undefined' ? '/' : `${window.location.pathname}${window.location.search}`;
   const [pathPart, queryPart] = raw.split('?');
   return {
     path: pathPart || '/',

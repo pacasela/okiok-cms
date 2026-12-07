@@ -243,21 +243,6 @@ npm run build:android
 
 После сборки EAS предоставит ссылку для скачивания APK. Также можно скачать APK из личного кабинета Expo: https://expo.dev
 
-### Локальная сборка (без EAS Cloud)
-
-Если нужно собрать APK локально:
-
-```bash
-# Генерация android/ папки
-npx expo prebuild -p android
-
-# Сборка APK через Gradle
-cd android
-./gradlew assembleRelease
-
-# APK будет в: android/app/build/outputs/apk/release/
-```
-
 ---
 
 ## Переменные окружения — сводка

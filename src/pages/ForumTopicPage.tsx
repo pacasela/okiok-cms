@@ -349,7 +349,7 @@ export function ForumTopicPage({ settings, categories, onSearch, topicId }: Foru
             ) : (
               <p className="ok-muted" style={{ fontSize: 14 }}>
                 Войдите, чтобы отвечать в теме.{' '}
-                <a href={`#${withReturnUrl(`/forum/topic/${encodeURIComponent(topicId)}`)}`} className="text-[var(--primary)] hover:underline">
+                <a href={withReturnUrl(`/forum/topic/${encodeURIComponent(topicId)}`)} className="text-[var(--primary)] hover:underline">
                   Войти
                 </a>
               </p>

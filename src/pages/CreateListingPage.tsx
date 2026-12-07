@@ -293,14 +293,12 @@ interface CreateListingPageProps {
   editId?: string;
 }
 
-/** Query hash-роутера (#/create?company_id=…) либо обычного URL. */
+/** Query-параметры текущего URL (History API) с поддержкой старых hash-ссылок. */
 function readQueryParam(name: string): string | null {
   if (typeof window === 'undefined') return null;
-  const hash = window.location.hash;
-  const raw = hash.includes('?')
-    ? hash.slice(hash.indexOf('?') + 1)
-    : window.location.search.replace(/^\?/, '');
-  return new URLSearchParams(raw).get(name);
+  const legacy = window.location.hash.startsWith('#/') ? window.location.hash.slice(1) : '';
+  const raw = legacy || `${window.location.pathname}${window.location.search}`;
+  return new URLSearchParams(raw.split('?')[1] ?? '').get(name);
 }
 
 export function CreateListingPage({ settings, categories, editId }: CreateListingPageProps) {

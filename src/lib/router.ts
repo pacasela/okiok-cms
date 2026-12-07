@@ -12,75 +12,105 @@ export interface Route {
   query: URLSearchParams;
 }
 
-function parseHash(): Route {
-  // Поддомен магазина (company.okiok.ru): сервер подставил slug в index.html.
-  const shopSlug = window.__OK_SHOP_SLUG__;
-  if (shopSlug && !window.location.hash) {
-    return { path: `/company/${encodeURIComponent(shopSlug)}`, params: {}, query: new URLSearchParams(window.location.search.slice(1)) };
-  }
-  let raw = window.location.hash.slice(1);
-  // Поддержка прямых ссылок без "#": nginx отдаёт SPA по /stores, /company/x и т.д.,
-  // но роутер раньше читал только hash и открывал главную. Нормализуем URL
-  // к hash-роуту без перезагрузки, чтобы внутренние переходы продолжали работать.
-  if (!raw) {
-    const { pathname, search } = window.location;
-    if (pathname && pathname !== '/' && !pathname.startsWith('/api/') && !pathname.startsWith('/uploads/')) {
-      raw = pathname + search;
-      window.history.replaceState(null, '', '/#' + raw);
-    } else if (search) {
-      raw = '/' + search;
-      window.history.replaceState(null, '', '/#/' + search);
-    } else {
-      raw = '/';
-    }
-  }
+/** Внутреннее событие навигации для History API (pushState не вызывает hashchange). */
+const ROUTE_EVENT = 'okiok:routechange';
+
+function parsePath(raw: string): Route {
   const [pathPart, queryPart] = raw.split('?');
-  const path = pathPart || '/';
-  const query = new URLSearchParams(queryPart ?? '');
-  return { path, params: {}, query };
+  return { path: pathPart || '/', params: {}, query: new URLSearchParams(queryPart ?? '') };
+}
+
+/** Старые ссылки вида #/product/foo: возвращает путь без решётки или null. */
+function legacyHashPath(): string | null {
+  const hash = window.location.hash;
+  if (!hash.startsWith('#/')) return null;
+  return hash.slice(1) || '/';
+}
+
+function parseLocation(): Route {
+  // Магазин на поддомене (company.okiok.ru): корень отдаёт магазин по slug из index.html.
+  const shopSlug = window.__OK_SHOP_SLUG__;
+  const legacy = legacyHashPath();
+  if (legacy) {
+    // Одноразовая миграция старой hash-ссылки на обычный URL.
+    try {
+      window.history.replaceState(null, '', legacy === '/' ? '/' : legacy);
+    } catch {
+      /* ignore */
+    }
+    return parsePath(legacy);
+  }
+  if (shopSlug && (window.location.pathname === '/' || window.location.pathname === '')) {
+    return {
+      path: `/company/${encodeURIComponent(shopSlug)}`,
+      params: {},
+      query: new URLSearchParams(window.location.search),
+    };
+  }
+  // Хэш без ведущего «/» (якорь на странице) в маршрутизации не участвует.
+  return parsePath(`${window.location.pathname}${window.location.search}`);
+}
+
+/** Текущий путь + query (без hash). */
+export function getCurrentPath(): string {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
+/** Текущие query-параметры с поддержкой старых hash-ссылок. */
+export function getCurrentQuery(): URLSearchParams {
+  const raw = legacyHashPath() ?? getCurrentPath();
+  return new URLSearchParams(raw.split('?')[1] ?? '');
 }
 
 export function useRouter() {
-  const [route, setRoute] = useState<Route>(parseHash());
+  const [route, setRoute] = useState<Route>(() => parseLocation());
 
   useEffect(() => {
     const handler = () => {
-      setRoute(parseHash());
+      setRoute(parseLocation());
       window.scrollTo(0, 0);
     };
-    window.addEventListener('hashchange', handler);
-    return () => window.removeEventListener('hashchange', handler);
+    window.addEventListener('popstate', handler);
+    window.addEventListener(ROUTE_EVENT, handler);
+    // Если страница открыта по старой hash-ссылке, нормализуем адрес сразу.
+    if (legacyHashPath()) handler();
+    return () => {
+      window.removeEventListener('popstate', handler);
+      window.removeEventListener(ROUTE_EVENT, handler);
+    };
   }, []);
 
-  const navigate = useCallback((to: string) => {
-    window.location.hash = to;
-  }, []);
+  const navigateCb = useCallback((to: string) => navigate(to), []);
 
-  return { route, navigate };
+  return { route, navigate: navigateCb };
 }
 
 export function navigate(to: string) {
-  window.location.hash = to;
+  if (typeof window === 'undefined') return;
+  let target = to || '/';
+  if (target.startsWith('#')) target = target.slice(1) || '/';
+  if (!target.startsWith('/')) target = `/${target}`;
+  window.history.pushState(null, '', target);
+  window.dispatchEvent(new Event(ROUTE_EVENT));
 }
 
 /**
- * Возвращает URL с сохранённым обратным адресом (для входа/регистрации),
- * чтобы после авторизации пользователь вернулся к исходному действию.
- * Пример: requireAuth('/create') -> '#/signin?next=/create'
+ * Возвращает URL защищённых разделов (создание/редактирование), чтобы после
+ * входа вернуться туда же: requireAuth('/create') -> '/signin?next=/create'.
  */
 export function withReturnUrl(path: string): string {
   const next = path.startsWith('/') ? path : `/${path}`;
   return `/signin?next=${encodeURIComponent(next)}`;
 }
 
-/** Перенаправляет неавторизованного пользователя на страницу входа с возвратом. */
+/** Требует авторизацию для перехода по path: редирект на вход с return-url. */
 export function redirectToAuth(path = '/create'): void {
   navigate(withReturnUrl(path));
 }
 
-/** Редирект на вход с возвратом на ТЕКУЩУЮ страницу (для hash-роутера). */
+/** Сохраняет текущий путь в next и уводит на страницу входа. */
 export function redirectToAuthCurrent(): void {
-  navigate(withReturnUrl(parseHash().path));
+  navigate(withReturnUrl(parseLocation().path));
 }
 
 // Pattern matching: /product/:slug -> /product/iphone-15
@@ -93,8 +123,8 @@ export function matchRoute(pattern: string, path: string): Record<string, string
   const params: Record<string, string> = {};
   for (let i = 0; i < patternParts.length; i++) {
     if (patternParts[i].startsWith(':')) {
-      // Некорректный percent-encoding во внешней ссылке не должен ронять
-      // весь SPA через ErrorBoundary — считаем маршрут несовпавшим (404).
+      // Декодируем percent-encoding: битый %-escape не должен валить SPA
+      // через ErrorBoundary, поэтому ловим исключение и отдаём 404.
       try {
         params[patternParts[i].slice(1)] = decodeURIComponent(pathParts[i]);
       } catch {

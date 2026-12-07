@@ -83,11 +83,12 @@ export function useSEO(opts: SEOOptions) {
     if (opts.noindex) setMeta('name', 'robots', 'noindex, nofollow');
     else removeMeta('name', 'robots');
 
-    // Приложение использует hash-роутинг: window.location.pathname всегда '/',
-    // поэтому канонический URL строится из хэша, иначе все страницы дублируют '/'.
+    // Маршрутизация на History API: canonical строим из pathname + query.
+    // Старые hash-ссылки (#/...) поддерживаем как fallback.
     const siteUrl = getSiteUrl();
-    const hashPath = window.location.hash.replace(/^#/, '');
-    const url = opts.url ? `${siteUrl}${opts.url}` : `${siteUrl}${hashPath || '/'}`;
+    const legacyHash = window.location.hash.startsWith('#/') ? window.location.hash.slice(1) : '';
+    const currentPath = legacyHash || `${window.location.pathname}${window.location.search}`;
+    const url = opts.url ? `${siteUrl}${opts.url}` : `${siteUrl}${currentPath || '/'}`;
     setLink('canonical', url);
     setMeta('property', 'og:url', url);
     setMeta('property', 'og:type', opts.type || 'website');

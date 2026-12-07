@@ -682,6 +682,14 @@ export interface SiteSettings {
   mail_enabled?: boolean;
   /** Глобальный включатель услуги поддоменов магазинов (покупка/аренда). */
   shop_domains_enabled?: boolean;
+  /** Умный поиск: разбиение на слова, синонимы, релевантность. */
+  search_smart_enabled?: boolean;
+  /** Нечёткий поиск (опечатки) через pg_trgm. */
+  search_typo_tolerance?: boolean;
+  /** Минимальная длина слова запроса, которое учитывается поиском. */
+  search_min_query_length?: number;
+  /** Синонимы: {"телефон": ["смартфон", "мобильник"]}. */
+  search_synonyms?: Record<string, string[]> | string;
   social_links?: SocialLink[];
   updated_at: string;
 }

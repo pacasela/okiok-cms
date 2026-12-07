@@ -13,6 +13,7 @@ import {
   getDictItemDescendants,
   getDictItemsByIds,
 } from '../lib/classification.js';
+import { escapeLike, normalizeSearchTerms, parseSynonyms, expandTerm } from '../lib/search.js';
 
 const router = express.Router();
 
@@ -150,12 +151,42 @@ async function attachListingFilters(rows, options = {}) {
   return attachListingAttributes(rows, options);
 }
 
+const SEARCH_DEFAULTS = { smart: true, typoTolerance: true, minQueryLength: 2, synonyms: {} };
+
+/** Настройки умного поиска из site_settings (кэш 5 минут, ошибка -> дефолты). */
+export async function getSearchSettings() {
+  const cached = cache.get('search:settings');
+  if (cached) return cached;
+  try {
+    const { rows } = await pool.query(
+      `SELECT s.search_smart_enabled, s.search_typo_tolerance, s.search_min_query_length, s.search_synonyms,
+              EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') AS trgm_available
+         FROM site_settings s WHERE s.id = 1`
+    );
+    const row = rows[0];
+    const settings = row
+      ? {
+          smart: row.search_smart_enabled !== false,
+          typoTolerance: row.search_typo_tolerance !== false && row.trgm_available === true,
+          minQueryLength: Number(row.search_min_query_length) || 2,
+          synonyms: parseSynonyms(row.search_synonyms),
+        }
+      : SEARCH_DEFAULTS;
+    cache.set('search:settings', settings, TTL.MEDIUM);
+    return settings;
+  } catch {
+    // Миграция 107 ещё не применена или БД недоступна - поиск работает по-старому.
+    return SEARCH_DEFAULTS;
+  }
+}
+
 // Builds a query/params for listing search with filters + pagination.
 // Returns { sql, params } — caller adds ORDER BY/LIMIT/OFFSET.
 function buildListingsQuery(q) {
   const where = [];
   const params = [];
   let p = 1;
+  const searchRankParts = [];
 
   // Фильтр по категории: slug (веб) ИЛИ id (мобильное приложение) — поддерживаем
   // оба, чтобы поиск из мобилки (SearchScreen шлёт category=<id>) не молча игнорился.
@@ -181,9 +212,53 @@ function buildListingsQuery(q) {
     p++;
   }
   if (q.search) {
-    where.push(`(l.title ILIKE $${p} OR l.description ILIKE $${p})`);
-    params.push(`%${q.search}%`);
-    p++;
+    // Умный поиск: запрос разбивается на слова (AND между словами, OR между
+    // синонимами), каждое слово ищется в заголовке/описании/категории, а при
+    // включённой настройке добавляется нечёткое совпадение pg_trgm (опечатки).
+    const rawSearch = String(q.search).slice(0, 120).trim();
+    const settings = q.searchSettings || SEARCH_DEFAULTS;
+    const smart = settings.smart !== false;
+    const minLength = Number(settings.minQueryLength) || 2;
+    const terms = smart
+      ? normalizeSearchTerms(rawSearch, { minLength })
+      : (rawSearch ? [rawSearch.toLowerCase()] : []);
+    const synonyms = smart ? parseSynonyms(settings.synonyms) : {};
+    const typo = smart && settings.typoTolerance !== false;
+
+    for (const term of terms) {
+      const variants = smart ? expandTerm(term, synonyms) : [term];
+      const termClauses = [];
+      const termRanks = [];
+      for (const variant of variants) {
+        const escaped = escapeLike(variant);
+        params.push(`%${escaped}%`);
+        const likeP = p++;
+        params.push(escaped);
+        const rawP = p++;
+        termClauses.push(
+          `(l.title ILIKE $${likeP} ESCAPE '\\' OR l.description ILIKE $${likeP} ESCAPE '\\'` +
+          ` OR lower(l.title) LIKE lower($${rawP}) || '%'` +
+          ` OR EXISTS (SELECT 1 FROM categories sc WHERE sc.id = l.category_id AND sc.name ILIKE $${likeP} ESCAPE '\\'))`
+        );
+        termRanks.push(`(CASE
+          WHEN lower(l.title) = lower($${rawP}) THEN 100
+          WHEN lower(l.title) LIKE lower($${rawP}) || '%' THEN 60
+          WHEN l.title ILIKE $${likeP} ESCAPE '\\' THEN 40
+          WHEN EXISTS (SELECT 1 FROM categories sc2 WHERE sc2.id = l.category_id AND sc2.name ILIKE $${likeP} ESCAPE '\\') THEN 25
+          WHEN l.description ILIKE $${likeP} ESCAPE '\\' THEN 10
+          ELSE 0 END)`);
+      }
+      // Опечатки: pg_trgm-оператор % использует GIN-индексы из миграции 043.
+      // Добавляем только для достаточно длинных слов, чтобы не шуметь на «в»/«на».
+      if (typo && term.length >= 4) {
+        params.push(term);
+        const typoP = p++;
+        termClauses.push(`(l.title % $${typoP} OR l.description % $${typoP})`);
+        termRanks.push(`(CASE WHEN l.title % $${typoP} THEN 5 ELSE 0 END)`);
+      }
+      where.push(`(${termClauses.join(' OR ')})`);
+      searchRankParts.push(`GREATEST(${termRanks.join(', ')})`);
+    }
   }
   if (q.priceMin != null && q.priceMin !== '' && Number.isFinite(Number(q.priceMin))) {
     where.push(`l.price >= $${p}`);
@@ -290,7 +365,12 @@ function buildListingsQuery(q) {
     price_asc: 'l.price ASC, l.id DESC',
     price_desc: 'l.price DESC, l.id DESC',
   };
-  let orderBy = ORDER_BY[String(q.sort || 'new')] || ORDER_BY.new;
+  const sortKey = String(q.sort || 'new');
+  let orderBy = ORDER_BY[sortKey] || ORDER_BY.new;
+  // Поиск без явной сортировки - сначала релевантные совпадения.
+  if (searchRankParts.length && (sortKey === 'relevance' || sortKey === 'new')) {
+    orderBy = `(${searchRankParts.join(' + ')}) DESC, ${orderBy}`;
+  }
   // Параметр sortBy живёт только в ORDER BY. count-запрос обрезает ORDER BY,
   // поэтому его нужно исключить из параметров — иначе 500 "bind message
   // supplies N parameters, but query requires M".
@@ -392,6 +472,8 @@ router.get(
       ...q,
       isAdmin: req.user?.role === 'admin',
       ownerUserId: req.user?.id,
+      // Настройки умного поиска (кэшируются, при отсутствии миграции - дефолты).
+      searchSettings: await getSearchSettings(),
       // Значения фильтров резолвятся в ID справочников один раз до построения
       // SQL: поиск идёт по стабильным идентификаторам, а не по тексту.
       resolvedFilters: await resolveSearchFilters(q.filters, {

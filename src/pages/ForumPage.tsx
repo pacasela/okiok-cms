@@ -285,7 +285,7 @@ export function ForumPage({ settings, categories, onSearch }: ForumPageProps) {
           ) : (
             <span className="ok-muted" style={{ fontSize: 13 }}>
               Войдите, чтобы создавать темы.{' '}
-              <a href={`#${withReturnUrl('/forum')}`} className="text-[var(--primary)] hover:underline">
+              <a href={withReturnUrl('/forum')} className="text-[var(--primary)] hover:underline">
                 Войти
               </a>
             </span>

@@ -37,8 +37,11 @@ interface SearchPageProps {
 const PER_PAGE = 20;
 
 function currentHashQuery(): URLSearchParams {
-  const hash = window.location.hash.slice(1);
-  return new URLSearchParams(hash.split('?')[1] ?? '');
+  // History API: параметры живут в location.search. Старые hash-ссылки (#/search?...)
+  // продолжают работать до момента их нормализации роутером.
+  const hash = window.location.hash.startsWith('#/') ? window.location.hash.slice(1) : '';
+  const raw = hash || `${window.location.pathname}${window.location.search}`;
+  return new URLSearchParams(raw.split('?')[1] ?? '');
 }
 
 function boolParam(sp: URLSearchParams, key: string, fallback = false): boolean {
