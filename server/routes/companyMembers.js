@@ -14,19 +14,38 @@
  *   * Нельзя удалить владельца (кроме передачи прав другому).
  *   * Нельзя удалить последнего владельца.
  *   * Модератор не может менять реквизиты / владельца / удалять компанию.
+ *   * У компании ровно один владелец (частичный уникальный индекс
+ *     ux_company_members_one_owner). Передача владения выполняется в
+ *     транзакции: прежний owner становится модератором, companies.user_id
+ *     обновляется вместе с company_members.
  */
 
 import express from 'express';
 import pool from '../db.js';
 import { auth, asyncHandler } from '../auth.js';
+import { isUuid } from '../errors.js';
 
 const router = express.Router({ mergeParams: true });
+
+/** Флаги прав модератора (колонки company_members). */
+const MEMBER_FLAGS = [
+  'can_manage_products',
+  'can_manage_listings',
+  'can_manage_orders',
+  'can_manage_stories',
+  'can_respond_reviews',
+];
 
 /** Проверить, что пользователь является owner компании или admin. */
 async function canManage(companyId, userId, isAdmin) {
   if (isAdmin) return true;
   const { rows } = await pool.query(
-    `SELECT 1 FROM company_members WHERE company_id = $1 AND user_id = $2 AND role = 'owner'`,
+    `SELECT 1 FROM companies c
+      WHERE c.id = $1
+        AND (c.user_id = $2 OR EXISTS (
+          SELECT 1 FROM company_members
+           WHERE company_id = c.id AND user_id = $2 AND role = 'owner'
+        ))`,
     [companyId, userId]
   );
   return rows.length > 0;
@@ -38,12 +57,38 @@ async function getMember(memberId) {
   return rows[0] || null;
 }
 
+/**
+ * ID компании из параметров маршрута. Роутер смонтирован в companies.js
+ * как `/:id/members` (mergeParams), поэтому в req.params приходит `id`,
+ * а не `companyId`. Без этого fallback все проверки прав получали
+ * undefined и отвечали 403 даже владельцу.
+ */
+function companyIdFrom(req) {
+  return req.params.companyId || req.params.id;
+}
+
+/**
+ * Проверяет переданные флаги прав: undefined — не менять,
+ * иначе строго boolean (иначе 400, а не молчаливое приведение).
+ */
+function parseFlags(body) {
+  const flags = {};
+  for (const key of MEMBER_FLAGS) {
+    if (body[key] === undefined) continue;
+    if (typeof body[key] !== 'boolean') {
+      return { error: `Поле ${key} должно быть true или false` };
+    }
+    flags[key] = body[key];
+  }
+  return { flags };
+}
+
 // GET /api/companies/:companyId/members
 router.get(
   '/',
   auth,
   asyncHandler(async (req, res) => {
-    const { companyId } = req.params;
+    const companyId = companyIdFrom(req);
     if (!(await canManage(companyId, req.user.id, req.user.role === 'admin'))) {
       return res.status(403).json({ error: 'Нет прав на просмотр участников' });
     }
@@ -64,88 +109,110 @@ router.post(
   '/',
   auth,
   asyncHandler(async (req, res) => {
-    const { companyId } = req.params;
+    const companyId = companyIdFrom(req);
     if (!(await canManage(companyId, req.user.id, req.user.role === 'admin'))) {
       return res.status(403).json({ error: 'Нет прав на добавление участников' });
     }
     const b = req.body || {};
-    if (!b.user_id) return res.status(400).json({ error: 'user_id обязателен' });
+    if (!b.user_id || !isUuid(String(b.user_id))) {
+      return res.status(400).json({ error: 'user_id обязателен' });
+    }
+    if (b.role !== undefined && b.role !== 'owner' && b.role !== 'moderator') {
+      return res.status(400).json({ error: 'Недопустимая роль участника' });
+    }
+    const targetRole = b.role === 'owner' ? 'owner' : 'moderator';
 
-    // Проверка: компания существует.
-    const comp = await pool.query(`SELECT * FROM companies WHERE id = $1`, [companyId]);
-    if (comp.rowCount === 0) return res.status(404).json({ error: 'Компания не найдена' });
-    const company = comp.rows[0];
+    const flagsParsed = parseFlags(b);
+    if (flagsParsed.error) return res.status(400).json({ error: flagsParsed.error });
+    const flags = flagsParsed.flags;
 
-    // Проверка: пользователь существует.
-    const user = await pool.query(`SELECT * FROM profiles WHERE id = $1`, [b.user_id]);
-    if (user.rowCount === 0) return res.status(404).json({ error: 'Пользователь не найден' });
+    // Нельзя передать владение самому себе.
+    if (targetRole === 'owner' && b.user_id === req.user.id) {
+      return res.status(400).json({ error: 'Нельзя передать владение самому себе' });
+    }
 
-    // Передача владельца (transfer ownership) требует явного подтверждения.
-    if (b.role === 'owner') {
-      // Нельзя передать владение самому себе.
-      if (b.user_id === req.user.id) {
-        return res.status(400).json({ error: 'Нельзя передать владение самому себе' });
-      }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
 
-      // Только текущий owner (или admin) может передать владельца.
-      const existingOwner = await pool.query(
-        `SELECT * FROM company_members WHERE company_id = $1 AND role = 'owner'`,
+      // Блокируем компанию: параллельные передачи владения выполняются
+      // по очереди и не могут создать двух owner'ов.
+      const comp = await client.query(
+        'SELECT id, user_id FROM companies WHERE id = $1 FOR UPDATE',
         [companyId]
       );
-      const currentOwner = existingOwner.rows[0];
+      if (comp.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Компания не найдена' });
+      }
 
-      if (currentOwner && currentOwner.user_id !== b.user_id) {
-        // Есть другой владелец — нужен явный флаг transfer_ownership.
-        if (b.transfer_ownership !== true && b.transfer_ownership !== 'true') {
+      // Проверка: пользователь существует.
+      const user = await client.query(`SELECT id FROM profiles WHERE id = $1`, [b.user_id]);
+      if (user.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Пользователь не найден' });
+      }
+
+      if (targetRole === 'owner') {
+        // Передача владельца (transfer ownership) требует явного подтверждения,
+        // если у компании уже есть другой владелец.
+        const existingOwners = await client.query(
+          `SELECT user_id FROM company_members WHERE company_id = $1 AND role = 'owner'`,
+          [companyId]
+        );
+        const hasOtherOwner = existingOwners.rows.some((r) => r.user_id !== b.user_id);
+        if (
+          hasOtherOwner
+          && b.transfer_ownership !== true
+          && b.transfer_ownership !== 'true'
+        ) {
+          await client.query('ROLLBACK');
           return res.status(400).json({
             error: 'Для передачи владения укажите transfer_ownership=true',
           });
         }
-        // Текущий владелец становится модератором, новый — владельцем.
-        await pool.query(
-          `UPDATE company_members SET role = 'moderator' WHERE company_id = $1 AND role = 'owner'`,
-          [companyId]
-        );
-        await pool.query(
-          `UPDATE companies SET user_id = $2 WHERE id = $1`,
+        // Текущие владельцы становятся модераторами, новый — владельцем.
+        await client.query(
+          `UPDATE company_members
+              SET role = 'moderator', updated_at = now()
+            WHERE company_id = $1 AND role = 'owner' AND user_id <> $2`,
           [companyId, b.user_id]
         );
-      } else if (!currentOwner) {
-        // Владельца ещё нет — просто назначаем нового (флаг не обязателен).
-        await pool.query(
+        await client.query(
           `UPDATE companies SET user_id = $2 WHERE id = $1`,
           [companyId, b.user_id]
         );
       }
-    }
 
-    // Добавить (или обновить) участника.
-    const { rows } = await pool.query(
-      `INSERT INTO company_members
-         (company_id, user_id, role, can_manage_products, can_manage_listings,
-          can_manage_orders, can_manage_stories, can_respond_reviews)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       ON CONFLICT (company_id, user_id) DO UPDATE SET
-         role = EXCLUDED.role,
-         can_manage_products = EXCLUDED.can_manage_products,
-         can_manage_listings = EXCLUDED.can_manage_listings,
-         can_manage_orders = EXCLUDED.can_manage_orders,
-         can_manage_stories = EXCLUDED.can_manage_stories,
-         can_respond_reviews = EXCLUDED.can_respond_reviews,
-         updated_at = now()
-       RETURNING *`,
-      [
-        companyId,
-        b.user_id,
-        b.role === 'owner' ? 'owner' : 'moderator',
-        b.can_manage_products !== false,
-        b.can_manage_listings !== false,
-        b.can_manage_orders !== false,
-        b.can_manage_stories !== false,
-        b.can_respond_reviews !== false,
-      ]
-    );
-    res.status(201).json({ member: rows[0] });
+      // Добавить (или обновить) участника. Владелец всегда получает все права.
+      const values = [companyId, b.user_id, targetRole];
+      for (const key of MEMBER_FLAGS) {
+        values.push(targetRole === 'owner' ? true : flags[key] !== false);
+      }
+      const { rows } = await client.query(
+        `INSERT INTO company_members
+           (company_id, user_id, role, can_manage_products, can_manage_listings,
+            can_manage_orders, can_manage_stories, can_respond_reviews)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (company_id, user_id) DO UPDATE SET
+           role = EXCLUDED.role,
+           can_manage_products = EXCLUDED.can_manage_products,
+           can_manage_listings = EXCLUDED.can_manage_listings,
+           can_manage_orders = EXCLUDED.can_manage_orders,
+           can_manage_stories = EXCLUDED.can_manage_stories,
+           can_respond_reviews = EXCLUDED.can_respond_reviews,
+           updated_at = now()
+         RETURNING *`,
+        values
+      );
+      await client.query('COMMIT');
+      res.status(201).json({ member: rows[0] });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   })
 );
 
@@ -154,7 +221,8 @@ router.patch(
   '/:memberId',
   auth,
   asyncHandler(async (req, res) => {
-    const { companyId, memberId } = req.params;
+    const companyId = companyIdFrom(req);
+    const { memberId } = req.params;
     if (!(await canManage(companyId, req.user.id, req.user.role === 'admin'))) {
       return res.status(403).json({ error: 'Нет прав на изменение участника' });
     }
@@ -164,36 +232,42 @@ router.patch(
     }
     const b = req.body || {};
 
+    if (b.role !== undefined && b.role !== 'owner' && b.role !== 'moderator') {
+      return res.status(400).json({ error: 'Недопустимая роль участника' });
+    }
     // Нельзя менять владельца через PATCH (только через transfer в POST owner).
     if (member.role === 'owner' && b.role === 'moderator') {
       return res.status(400).json({ error: 'Владельца нельзя понизить. Передайте права владельца другому участнику.' });
     }
-    // Назначить владельца можно только через POST /owner (transfer ownership): запрещаем
-    // повышение модератора до owner в обход передачи прав (напр. силами самого owner).
+    // Назначить владельца можно только через POST /members с role=owner
+    // и transfer_ownership=true: запрещаем повышение модератора до owner в обход.
     if (b.role === 'owner') {
       return res.status(400).json({ error: 'Назначить владельца можно только через передачу прав (POST /owner)' });
     }
 
+    const flagsParsed = parseFlags(b);
+    if (flagsParsed.error) return res.status(400).json({ error: flagsParsed.error });
+
+    const sets = [];
+    const params = [memberId, companyId];
+    if (b.role !== undefined) {
+      params.push(b.role);
+      sets.push(`role = $${params.length}`);
+    }
+    for (const key of MEMBER_FLAGS) {
+      if (flagsParsed.flags[key] === undefined) continue;
+      params.push(flagsParsed.flags[key]);
+      sets.push(`${key} = $${params.length}`);
+    }
+    if (sets.length === 0) {
+      return res.status(400).json({ error: 'Не передано ни одного поля для изменения' });
+    }
+    sets.push('updated_at = now()');
+
     const { rows } = await pool.query(
-      `UPDATE company_members SET
-         role = COALESCE($3, role),
-         can_manage_products = COALESCE($4, can_manage_products),
-         can_manage_listings = COALESCE($5, can_manage_listings),
-         can_manage_orders = COALESCE($6, can_manage_orders),
-         can_manage_stories = COALESCE($7, can_manage_stories),
-         can_respond_reviews = COALESCE($8, can_respond_reviews),
-         updated_at = now()
-       WHERE id = $1 AND company_id = $2 RETURNING *`,
-      [
-        memberId,
-        companyId,
-        b.role,
-        b.can_manage_products,
-        b.can_manage_listings,
-        b.can_manage_orders,
-        b.can_manage_stories,
-        b.can_respond_reviews,
-      ]
+      `UPDATE company_members SET ${sets.join(', ')}
+        WHERE id = $1 AND company_id = $2 RETURNING *`,
+      params
     );
     res.json({ member: rows[0] });
   })
@@ -204,7 +278,8 @@ router.delete(
   '/:memberId',
   auth,
   asyncHandler(async (req, res) => {
-    const { companyId, memberId } = req.params;
+    const companyId = companyIdFrom(req);
+    const { memberId } = req.params;
     if (!(await canManage(companyId, req.user.id, req.user.role === 'admin'))) {
       return res.status(403).json({ error: 'Нет прав на удаление участника' });
     }

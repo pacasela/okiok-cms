@@ -1,13 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  Check,
   Eye,
   LockKeyhole,
   MessageCircle,
   MessagesSquare,
+  Pencil,
   Pin,
   Send,
   Trash2,
+  X,
 } from 'lucide-react';
 import { AppLayout } from '@/components/AppLayout';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
@@ -19,6 +22,7 @@ import {
   fetchForumMe,
   fetchForumTopic,
   moderateForumTopic,
+  updateForumPost,
 } from '@/lib/api';
 import { getApiUrl } from '@/lib/http';
 import { navigate, withReturnUrl } from '@/lib/router';
@@ -88,6 +92,9 @@ export function ForumTopicPage({ settings, categories, onSearch, topicId }: Foru
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editBody, setEditBody] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   useSEO({ title: `Тема форума — ${settings?.site_name ?? 'Объявления'}` });
 
@@ -165,6 +172,35 @@ export function ForumTopicPage({ settings, categories, onSearch, topicId }: Foru
       toast.error(errorMessage(error, 'Не удалось удалить ответ'));
     } finally {
       setDeletingId(null);
+    }
+  }
+
+  function startEdit(post: ForumPost) {
+    setEditingId(post.id);
+    setEditBody(post.body);
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setEditBody('');
+  }
+
+  async function saveEdit(post: ForumPost) {
+    const body = editBody.trim();
+    if (body.length < 1 || body.length > 10000) {
+      toast.error('Ответ должен содержать от 1 до 10000 символов');
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const updated = await updateForumPost(post.id, body);
+      setPosts((prev) => prev.map((p) => (p.id === post.id ? { ...p, ...updated } : p)));
+      cancelEdit();
+      toast.success('Ответ обновлён');
+    } catch (error) {
+      toast.error(errorMessage(error, 'Не удалось обновить ответ'));
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -292,31 +328,82 @@ export function ForumTopicPage({ settings, categories, onSearch, topicId }: Foru
                       </div>
                       {date && <div className="ok-muted" style={{ fontSize: 12, marginTop: 4 }}>{date}</div>}
                     </div>
-                    {canModerate && !post.is_first && index > 0 && (
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        style={{ minHeight: 34, padding: '6px 10px' }}
-                        onClick={() => handleDeletePost(post)}
-                        disabled={deletingId === post.id}
-                        title="Удалить ответ"
-                        aria-label="Удалить ответ"
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                    {!post.is_first && index > 0 && (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {user?.id === post.author_id && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ minHeight: 34, padding: '6px 10px' }}
+                            onClick={() => startEdit(post)}
+                            disabled={editingId === post.id}
+                            title="Редактировать ответ"
+                            aria-label="Редактировать ответ"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                        )}
+                        {(canModerate || user?.id === post.author_id) && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            style={{ minHeight: 34, padding: '6px 10px' }}
+                            onClick={() => handleDeletePost(post)}
+                            disabled={deletingId === post.id}
+                            title="Удалить ответ"
+                            aria-label="Удалить ответ"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
-                  <div
-                    style={{
-                      whiteSpace: 'pre-wrap',
-                      overflowWrap: 'anywhere',
-                      lineHeight: 1.6,
-                      fontSize: 14,
-                      marginTop: 14,
-                    }}
-                  >
-                    {post.body}
-                  </div>
+                  {editingId === post.id ? (
+                    <div style={{ marginTop: 14 }}>
+                      <label className="ok-field">
+                        Редактирование ответа
+                        <textarea
+                          value={editBody}
+                          onChange={(e) => setEditBody(e.target.value)}
+                          rows={5}
+                          maxLength={10000}
+                          disabled={savingEdit}
+                          style={{ whiteSpace: 'pre-wrap' }}
+                        />
+                      </label>
+                      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => saveEdit(post)}
+                          disabled={savingEdit}
+                        >
+                          <Check size={15} /> Сохранить
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={cancelEdit}
+                          disabled={savingEdit}
+                        >
+                          <X size={15} /> Отмена
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        whiteSpace: 'pre-wrap',
+                        overflowWrap: 'anywhere',
+                        lineHeight: 1.6,
+                        fontSize: 14,
+                        marginTop: 14,
+                      }}
+                    >
+                      {post.body}
+                    </div>
+                  )}
                 </article>
               );
             })}

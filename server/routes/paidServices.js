@@ -24,13 +24,10 @@ import { deductBalance } from '../balance.js';
 import { badRequest } from '../errors.js';
 import { createNotification } from '../notifications.js';
 import { consumePromoDiscountTx } from '../promos.js';
+import { isShopDomainsEnabled } from '../shopDomainsEnabled.js';
+import { createCompanyPackageOrderTx } from './userServices.js';
 
 const router = express.Router();
-
-// Покупка этих услуг даёт только «ускоренную проверку» (отметка в заказе).
-// Бейдж is_verified выставляет ТОЛЬКО администратор через заявку на
-// верификацию — за деньги проверенную компанию получить нельзя.
-const VERIFIED_SERVICE_CODES = ['co_verified', 'verified_seller'];
 
 /** Проверка: пользователь — владелец (создатель) компании. */
 async function isCompanyOwner(companyId, userId, isAdmin) {
@@ -63,10 +60,12 @@ function isNonNegativeNumber(value) {
 router.get(
   '/',
   asyncHandler(async (req, res) => {
+    // Поштучные услуги компаний (target = 'company') из публичного каталога
+    // убраны: компаниям продаются только пакеты.
     const { rows } = await pool.query(
-      `SELECT id, code, name, description, price, currency, duration_days, type, sort_order
+      `SELECT id, code, name, description, price, currency, duration_days, type, target, sort_order
        FROM paid_services
-       WHERE is_active = true
+       WHERE is_active = true AND target IN ('individual', 'package')
        ORDER BY sort_order ASC, name ASC`
     );
     res.json({ services: rows });
@@ -82,7 +81,6 @@ router.post(
   asyncHandler(async (req, res) => {
     const serviceId = req.params.id;
     const companyId = (req.body || {}).company_id;
-    const listingId = (req.body || {}).listing_id || null;
     const seoSlug = (req.body || {}).seo_slug;
     const promoCode = (req.body || {}).promo_code;
 
@@ -95,23 +93,22 @@ router.post(
     );
     const service = svcRows[0];
     if (!service) return res.status(404).json({ error: 'Услуга не найдена' });
+    // Адрес магазина оформляется только через /services/domain/buy:
+    // здесь деньги списались бы без заявки и без эффекта.
+    if (['co_domain_rent', 'co_domain_buy'].includes(service.code)) {
+      if (!(await isShopDomainsEnabled())) {
+        return res.status(403).json({ error: 'Услуга адресов магазинов временно недоступна' });
+      }
+      return res.status(400).json({ error: 'Адрес магазина оформляется в разделе «Поддомен магазина»' });
+    }
     // Индивидуальные услуги (bump/highlight/story) нельзя покупать «для компании»
     // через этот путь — эффект создаётся только в /services/buy.
     if (service.target === 'individual') {
       return res.status(400).json({ error: 'Эта услуга не для компаний' });
     }
-
-    // SEO-услуга требует slug; уникальность проверяем в транзакции под
-    // advisory lock — иначе параллельные покупки дают 23505.
-    let cleanSlug = null;
-    if (service.requires_slug) {
-      if (!seoSlug || String(seoSlug).trim().length < 3) {
-        return res.status(400).json({ error: 'Введите URL-адрес для SEO-ссылки (минимум 3 символа, латиница)' });
-      }
-      cleanSlug = String(seoSlug).trim().toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-');
-      if (cleanSlug !== String(seoSlug).trim()) {
-        return res.status(400).json({ error: 'URL может содержать только латинские буквы, цифры и дефис' });
-      }
+    // Поштучные услуги компаний убраны из продажи: остались только пакеты.
+    if (service.target !== 'package') {
+      return res.status(400).json({ error: 'Поштучные услуги для компаний отключены. Выберите пакет в разделе «Для компаний».' });
     }
 
     // Только владелец компании может оформить услугу.
@@ -131,38 +128,9 @@ router.post(
       return res.status(400).json({ error: 'Некорректный срок услуги' });
     }
 
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
-    const verificationFastTrack = VERIFIED_SERVICE_CODES.includes(service.code);
-
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-
-      if (cleanSlug) {
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [cleanSlug]);
-        const taken = await client.query(
-          `SELECT cso.id FROM company_service_orders cso
-             JOIN paid_services ps ON ps.id = cso.service_id
-            WHERE cso.seo_slug = $1 AND cso.status = 'active'
-              AND cso.expires_at > now() AND ps.code = 'co_seo'
-            FOR UPDATE OF cso`,
-          [cleanSlug]
-        );
-        if (taken.rowCount) throw badRequest('Этот URL уже занят. Выберите другой.');
-      }
-
-      // Буст применяется только к объявлению заказчика: иначе можно купить
-      // услугу своей компании и накрутить чужое объявление.
-      if (service.type === 'boost' && listingId) {
-        const { rows: listingRows } = await client.query(
-          'SELECT company_id FROM listings WHERE id = $1',
-          [listingId]
-        );
-        if (!listingRows[0] || listingRows[0].company_id !== companyId) {
-          throw badRequest('Объявление не принадлежит указанной компании');
-        }
-      }
 
       // Промокод в той же транзакции, что и покупка.
       let payable = price;
@@ -176,7 +144,7 @@ router.post(
       const profile = (await client.query('SELECT balance FROM profiles WHERE id = $1', [req.user.id])).rows[0];
       if (!profile) throw badRequest('Пользователь не найден');
       if (Number(profile.balance) < payable) {
-        throw Object.assign(new Error(`Недостаточно средств. Нужно ${payable} ₽`), { status: 400 });
+        throw badRequest(`Недостаточно средств. Нужно ${payable} ₽, на балансе ${Number(profile.balance)} ₽`);
       }
 
       // Списание стоимости услуги (бросит 400 при нехватке средств → ROLLBACK).
@@ -190,66 +158,28 @@ router.post(
         );
       }
 
-      // Создаём заказ и активируем услугу.
-      const { rows } = await client.query(
-        `INSERT INTO company_service_orders
-           (company_id, service_id, profile_id, status, price, starts_at, expires_at,
-            seo_slug, verification_fast_track)
-         VALUES ($1, $2, $3, 'active', $4, now(), $5, $6, $7)
-         RETURNING *`,
-        [companyId, serviceId, req.user.id, payable, expiresAt, cleanSlug, verificationFastTrack]
-      );
-
-      // Реклама магазина: без этой строки услуга оплачивалась, но в блоке
-      // «Шопы» магазин не появлялся. Логика идентична /services/buy-company.
-      if (service.code === 'co_shop_promo') {
-        const promoDays = Math.max(1, Math.round(durationDays));
-        await client.query(
-          `INSERT INTO company_shop_promotions
-             (company_id, order_id, user_id, starts_at, expires_at, status)
-           VALUES ($1, $2, $3, $4, $5, 'active')
-           ON CONFLICT (company_id) DO UPDATE SET
-             order_id = EXCLUDED.order_id,
-             user_id = EXCLUDED.user_id,
-             starts_at = EXCLUDED.starts_at,
-             expires_at = GREATEST(company_shop_promotions.expires_at, now()) + ($6 || ' days')::interval,
-             status = 'active',
-             updated_at = now()`,
-          [companyId, rows[0].id, req.user.id, now, expiresAt, promoDays]
-        );
-      }
-
-      // Для boost-услуг с listing_id — создаём/обновляем буст объявления.
-      if (service.type === 'boost' && listingId) {
-        await client.query(
-          `INSERT INTO company_boosts (listing_id, company_id, boost_type, expires_at, is_active)
-           VALUES ($1, $2, $3, $4, true)
-           ON CONFLICT (listing_id, boost_type) WHERE is_active DO UPDATE SET
-             expires_at = GREATEST(company_boosts.expires_at, now()) + ($5 || ' days')::interval`,
-          [
-            listingId,
-            companyId,
-            service.code === 'boost_top' ? 'top'
-              : service.code === 'highlight' ? 'highlight'
-                : 'featured',
-            expiresAt,
-            Math.max(1, Math.round(durationDays)),
-          ]
-        );
-      }
+      // Создаём заказ пакета: SEO slug, продление, дочерние услуги и бусты
+      // активируются в этой же транзакции.
+      const { order, expiresAt, fastTrackIncluded } = await createCompanyPackageOrderTx(client, {
+        svc: service,
+        companyId,
+        userId: req.user.id,
+        seoSlug,
+        payable,
+      });
 
       await client.query('COMMIT');
       await createNotification({
         userId: req.user.id,
         type: 'payment',
-        title: 'Услуга компании активирована',
-        message: `Услуга «${service.name}» активирована до ${expiresAt.toLocaleDateString('ru-RU')}`
-          + (verificationFastTrack
+        title: 'Пакет компании активирован',
+        message: `Пакет «${service.name}» активирован до ${expiresAt.toLocaleDateString('ru-RU')}`
+          + (fastTrackIncluded
             ? '. Ускоренная проверка реквизитов: бейдж выставит администратор после проверки'
             : ''),
         link: '/dashboard/company',
       }).catch(() => {});
-      res.status(201).json({ order: rows[0] });
+      res.status(201).json({ order });
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -275,6 +205,8 @@ export async function listCompanyPaidServices(req, res) {
      JOIN paid_services s ON s.id = o.service_id
      WHERE o.company_id = $1
        AND o.status IN ('active','pending')
+       AND o.parent_order_id IS NULL
+       AND NOT (o.price = 0 AND s.target = 'company')
      ORDER BY o.created_at DESC`,
     [companyId]
   );

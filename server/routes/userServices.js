@@ -6,12 +6,17 @@ import { createNotification, sendAdminNotifications } from '../notifications.js'
 import { deductBalance } from '../balance.js';
 import { consumePromoDiscountTx } from '../promos.js';
 import { isShopDomainsEnabled } from '../shopDomainsEnabled.js';
+import { applyCompanyBoostToListing } from '../boosts.js';
 
 const router = Router();
 
 function insufficientFunds(needed, balance) {
-  const e = new Error(`Недостаточно средств. Нужно ${needed} ₽, на балансе ${balance} ₽`);
+  const message = `Недостаточно средств. Нужно ${needed} ₽, на балансе ${balance} ₽`;
+  const e = new Error(message);
   e.status = 400;
+  // Глобальный обработчик ошибок отдаёт клиенту только publicMessage,
+  // иначе пользователь видел безликое «Некорректный запрос».
+  e.publicMessage = message;
   return e;
 }
 
@@ -34,13 +39,19 @@ const VERIFIED_SERVICE_CODES = ['co_verified', 'verified_seller'];
 const PREMIUM_SERVICE_CODES = ['co_premium_vitrina', 'premium_showcase', 'co_vip_magazine'];
 
 /**
- * Состав пакетов. Пакеты должны давать реальные дочерние заказы, иначе
- * обещанные на /pricing привилегии остаются маркетинговым текстом.
+ * Состав пакетов. Пакеты дают реальные дочерние заказы (price = 0,
+ * parent_order_id = заказ пакета), иначе обещанные на /pricing привилегии
+ * остаются маркетинговым текстом. Поштучные услуги компаний (target =
+ * 'company') из продажи убраны, но остаются в paid_services как внутренние
+ * услуги состава пакетов.
  */
 const PACKAGE_COMPANY_SERVICES = {
-  pkg_basic: [],
-  pkg_advanced: ['co_vip_magazine', 'co_unlimited', 'co_seo'],
-  pkg_premium: ['co_vip_magazine', 'co_unlimited', 'co_seo', 'co_premium_vitrina', 'co_analytics'],
+  pkg_basic: ['co_verified'],
+  pkg_advanced: ['co_verified', 'co_vip_magazine', 'co_unlimited', 'co_seo', 'co_ai_bot', 'co_shop_promo'],
+  pkg_premium: [
+    'co_verified', 'co_vip_magazine', 'co_unlimited', 'co_seo', 'co_ai_bot', 'co_shop_promo',
+    'co_premium_vitrina', 'co_analytics',
+  ],
 };
 const PACKAGE_USER_BOOSTS = {
   pkg_basic: { bump: 2, highlight: 3 },
@@ -48,7 +59,18 @@ const PACKAGE_USER_BOOSTS = {
   // VIP-магазин — это уровень витрины (co_vip_magazine), а не VIP-объявления.
   pkg_premium: { bump: 2, highlight: 3 },
 };
-const PACKAGE_WITH_SEO = new Set(['co_seo', 'pkg_advanced', 'pkg_premium']);
+// Пакеты, которым нужна SEO-ссылка (slug вводится при покупке/продлении).
+const PACKAGE_WITH_SEO = new Set(['pkg_advanced', 'pkg_premium']);
+const COMPANY_PACKAGE_CODES = new Set(Object.keys(PACKAGE_COMPANY_SERVICES));
+
+// Колонка срока для каждой boost-услуги объявления. Названия колонок берутся
+// только из этого словаря и никогда из пользовательского ввода.
+const BOOST_UNTIL_COLUMN = {
+  vip: 'featured_until',
+  bump: 'promoted_until',
+  highlight: 'highlighted_until',
+  urgent: 'urgent_until',
+};
 
 // Зарезервированные поддомены — нельзя отдать магазинам.
 const RESERVED_SUBDOMAINS = new Set([
@@ -117,16 +139,36 @@ export async function resetExpiredCompanyServiceFlags(db = pool) {
 }
 
 /**
- * Активировать услуги, входящие в пакет. Дочерние заказы создаются в той же
- * транзакции, что и покупка пакета, поэтому эффект появляется сразу, а при
- * откате покупки не остаётся «бесплатных» услуг.
+ * Активировать состав пакета в той же транзакции, что и покупка пакета:
+ * при откате покупки не остаётся «бесплатных» услуг.
+ *
+ * - Дочерние услуги компании: price = 0, parent_order_id = заказ пакета.
+ * - Активный дочерний/легаси заказ той же услуги не дублируется: срок
+ *   продлевается через GREATEST(existing, packageExpiresAt), легаси
+ *   привязывается к пакету (COALESCE(parent_order_id, parentOrderId)).
+ * - co_seo получает slug пакета, co_verified — ускоренную проверку,
+ *   co_shop_promo — размещение в блоке «Шопы» до срока пакета.
+ * - Бусты: сначала активные объявления компании (company_boosts + флаги
+ *   объявления), остаток — активные личные объявления владельца, а
+ *   неиспользованное — кредиты с listing_id = NULL.
  */
-export async function activatePackageContents(client, { packageCode, companyId, userId, expiresAt, durationDays, cleanSlug }) {
+export async function activatePackageContents(client, {
+  packageCode, companyId, userId, parentOrderId = null, expiresAt, cleanSlug = null,
+}) {
   for (const code of PACKAGE_COMPANY_SERVICES[packageCode] || []) {
     const svc = (await client.query(
-      'SELECT id FROM paid_services WHERE code = $1 AND is_active = true', [code]
+      'SELECT id FROM paid_services WHERE code = $1', [code]
     )).rows[0];
     if (!svc) continue;
+
+    // Просроченные, но ещё числящиеся active строки закрываем, чтобы не копить дубли.
+    await client.query(
+      `UPDATE company_service_orders
+          SET status = 'expired', updated_at = now()
+        WHERE company_id = $1 AND service_id = $2
+          AND status = 'active' AND expires_at <= now()`,
+      [companyId, svc.id]
+    );
 
     const active = (await client.query(
       `SELECT id FROM company_service_orders
@@ -139,16 +181,47 @@ export async function activatePackageContents(client, { packageCode, companyId, 
     if (active) {
       await client.query(
         `UPDATE company_service_orders
-            SET expires_at = GREATEST(expires_at, now()) + ($2 || ' days')::interval
+            SET expires_at = GREATEST(expires_at, $2),
+                parent_order_id = COALESCE(parent_order_id, $3),
+                seo_slug = CASE WHEN $4::text IS NOT NULL THEN $4 ELSE seo_slug END,
+                verification_fast_track = CASE WHEN $5 THEN true ELSE verification_fast_track END,
+                updated_at = now()
           WHERE id = $1`,
-        [active.id, Math.max(1, Math.round(durationDays))]
+        [active.id, expiresAt, parentOrderId, code === 'co_seo' ? cleanSlug : null, code === 'co_verified']
       );
     } else {
       await client.query(
         `INSERT INTO company_service_orders
-           (company_id, service_id, profile_id, status, price, starts_at, expires_at, seo_slug)
-         VALUES ($1, $2, $3, 'active', 0, now(), $4, $5)`,
-        [companyId, svc.id, userId, expiresAt, code === 'co_seo' ? cleanSlug : null]
+           (company_id, service_id, profile_id, parent_order_id, status, price,
+            starts_at, expires_at, seo_slug, verification_fast_track)
+         VALUES ($1, $2, $3, $4, 'active', 0, now(), $5, $6, $7)`,
+        [
+          companyId,
+          svc.id,
+          userId,
+          parentOrderId,
+          expiresAt,
+          code === 'co_seo' ? cleanSlug : null,
+          code === 'co_verified',
+        ]
+      );
+    }
+
+    // Реклама магазина на главной: upsert до срока пакета, без повторного
+    // прибавления durationDays (иначе каждое продление давало бы лишние дни).
+    if (code === 'co_shop_promo') {
+      await client.query(
+        `INSERT INTO company_shop_promotions
+           (company_id, order_id, user_id, starts_at, expires_at, status)
+         VALUES ($1, $2, $3, now(), $4, 'active')
+         ON CONFLICT (company_id) DO UPDATE SET
+           order_id = EXCLUDED.order_id,
+           user_id = EXCLUDED.user_id,
+           starts_at = LEAST(company_shop_promotions.starts_at, EXCLUDED.starts_at),
+           expires_at = GREATEST(company_shop_promotions.expires_at, EXCLUDED.expires_at),
+           status = 'active',
+           updated_at = now()`,
+        [companyId, parentOrderId, userId, expiresAt]
       );
     }
   }
@@ -159,28 +232,55 @@ export async function activatePackageContents(client, { packageCode, companyId, 
     )).rows[0];
     if (!svc) continue;
 
-    const targets = (await client.query(
-      `SELECT id FROM listings
-        WHERE user_id = $1 AND company_id IS NULL
-          AND status IN ('active', 'boosted')
-        ORDER BY created_at DESC LIMIT $2`,
-      [userId, count]
-    )).rows;
+    let remaining = count;
 
-    for (const listing of targets) {
-      await client.query(
-        `INSERT INTO user_service_orders
-           (user_id, service_id, listing_id, status, price, starts_at, expires_at)
-         VALUES ($1, $2, $3, 'active', 0, now(), $4)`,
-        [userId, svc.id, listing.id, expiresAt]
-      );
-      await applyBoostEffect(client, code, listing.id, expiresAt);
+    // 1) Активные объявления компании: компанейский буст + флаги объявления.
+    if (code === 'bump' || code === 'highlight') {
+      const boostType = code === 'bump' ? 'top' : 'highlight';
+      const companyListings = (await client.query(
+        `SELECT id FROM listings
+          WHERE company_id = $1 AND status IN ('active', 'boosted')
+          ORDER BY created_at DESC LIMIT $2`,
+        [companyId, remaining]
+      )).rows;
+      for (const listing of companyListings) {
+        await client.query(
+          `INSERT INTO company_boosts (listing_id, company_id, boost_type, expires_at, is_active)
+           VALUES ($1, $2, $3, $4, true)
+           ON CONFLICT (listing_id, boost_type) WHERE is_active = true DO UPDATE SET
+             expires_at = GREATEST(company_boosts.expires_at, EXCLUDED.expires_at)`,
+          [listing.id, companyId, boostType, expiresAt]
+        );
+        // company_boosts сам по себе не отображается — дублируем на флаги объявления.
+        await applyCompanyBoostToListing(client, { listingId: listing.id, boostType, expiresAt });
+        remaining -= 1;
+      }
     }
 
-    // Неиспользованные бусты сохраняются как кредиты (listing_id = NULL) и
-    // автоматически применяются к следующим новым объявлениям.
-    const unused = Math.max(0, count - targets.length);
-    for (let i = 0; i < unused; i += 1) {
+    // 2) Остаток — к активным личным объявлениям владельца компании.
+    if (remaining > 0) {
+      const targets = (await client.query(
+        `SELECT id FROM listings
+          WHERE user_id = $1 AND company_id IS NULL
+            AND status IN ('active', 'boosted')
+          ORDER BY created_at DESC LIMIT $2`,
+        [userId, remaining]
+      )).rows;
+      for (const listing of targets) {
+        await client.query(
+          `INSERT INTO user_service_orders
+             (user_id, service_id, listing_id, status, price, starts_at, expires_at)
+           VALUES ($1, $2, $3, 'active', 0, now(), $4)`,
+          [userId, svc.id, listing.id, expiresAt]
+        );
+        await applyBoostEffect(client, code, listing.id, expiresAt);
+        remaining -= 1;
+      }
+    }
+
+    // 3) Неиспользованный остаток — личные кредиты (listing_id = NULL):
+    //    применятся автоматически к следующим новым объявлениям владельца.
+    for (let i = 0; i < remaining; i += 1) {
       await client.query(
         `INSERT INTO user_service_orders
            (user_id, service_id, listing_id, status, price, starts_at, expires_at)
@@ -191,14 +291,162 @@ export async function activatePackageContents(client, { packageCode, companyId, 
   }
 }
 
+/** Проверка и нормализация SEO slug (латиница, цифры, дефис; минимум 3 символа). */
+export function parseSeoSlug(raw) {
+  if (!raw || typeof raw !== 'string' || raw.trim().length < 3) {
+    throw badRequest('Введите URL-адрес для SEO-ссылки (минимум 3 символа, латиница)');
+  }
+  const trimmed = raw.trim();
+  const cleanSlug = trimmed.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-');
+  if (cleanSlug !== trimmed || cleanSlug.length < 3) {
+    throw badRequest('URL может содержать только латинские буквы, цифры и дефис');
+  }
+  return cleanSlug;
+}
+
+/** Текущий активный SEO slug компании (для продления пакета без ввода нового). */
+async function findCompanySeoSlugTx(client, companyId) {
+  const row = (await client.query(
+    `SELECT cso.seo_slug FROM company_service_orders cso
+       JOIN paid_services ps ON ps.id = cso.service_id
+      WHERE cso.company_id = $1 AND ps.code = 'co_seo'
+        AND cso.seo_slug IS NOT NULL AND cso.seo_slug <> ''
+        AND cso.status = 'active' AND cso.expires_at > now()
+      ORDER BY cso.expires_at DESC LIMIT 1`,
+    [companyId]
+  )).rows[0];
+  return row?.seo_slug ?? null;
+}
+
+/**
+ * SEO slug для покупки/продления: при продлении без нового значения
+ * переиспользуем текущий активный slug компании.
+ */
+export async function resolveSeoSlugTx(client, { companyId, svc, seoSlug }) {
+  const needsSeo = Boolean(svc.requires_slug) || PACKAGE_WITH_SEO.has(svc.code);
+  if (!needsSeo) return null;
+  const raw = typeof seoSlug === 'string' ? seoSlug.trim() : '';
+  if (!raw) {
+    const existing = await findCompanySeoSlugTx(client, companyId);
+    if (existing) return existing;
+    throw badRequest('Введите URL-адрес для SEO-ссылки (минимум 3 символа, латиница)');
+  }
+  return parseSeoSlug(raw);
+}
+
+/**
+ * Уникальность SEO slug среди активных услуг ДРУГИХ компаний: своя компания
+ * исключена, иначе продление с тем же адресом конфликтовало бы само с собой.
+ */
+export async function assertSeoSlugAvailableTx(client, cleanSlug, companyId) {
+  if (!cleanSlug) return;
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [cleanSlug]);
+  const existing = (await client.query(
+    `SELECT cso.id FROM company_service_orders cso
+       JOIN paid_services ps ON ps.id = cso.service_id
+      WHERE cso.seo_slug = $1 AND cso.status = 'active'
+        AND cso.expires_at > now() AND ps.code = 'co_seo'
+        AND cso.company_id <> $2
+      FOR UPDATE OF cso`,
+    [cleanSlug, companyId]
+  )).rows;
+  if (existing.length > 0) {
+    throw new HttpError(409, 'Этот URL уже занят. Выберите другой.');
+  }
+}
+
+/**
+ * Общая часть покупки/продления пакета компанией внутри уже открытой
+ * транзакции: SEO slug, расчёт срока с продлением, вставка заказа,
+ * закрытие прежнего активного заказа той же услуги и активация состава.
+ */
+export async function createCompanyPackageOrderTx(client, {
+  svc, companyId, userId, seoSlug = null, payable = null,
+}) {
+  const cleanSlug = await resolveSeoSlugTx(client, { companyId, svc, seoSlug });
+  if (cleanSlug) await assertSeoSlugAvailableTx(client, cleanSlug, companyId);
+
+  const { durationDays } = validateServicePriceAndDuration(svc);
+  const startsAt = new Date();
+
+  // Продление: если тот же пакет ещё активен, новый срок считается от
+  // текущего окончания (GREATEST(expires_at, now()) + durationDays).
+  const activeSame = (await client.query(
+    `SELECT id, expires_at FROM company_service_orders
+      WHERE company_id = $1 AND service_id = $2
+        AND status = 'active' AND expires_at > now()
+      ORDER BY expires_at DESC LIMIT 1 FOR UPDATE`,
+    [companyId, svc.id]
+  )).rows[0];
+  const baseMs = activeSame?.expires_at
+    ? Math.max(new Date(activeSame.expires_at).getTime(), startsAt.getTime())
+    : startsAt.getTime();
+  const expiresAt = new Date(baseMs + durationDays * 24 * 60 * 60 * 1000);
+
+  const verificationFastTrack = VERIFIED_SERVICE_CODES.includes(svc.code);
+
+  const order = (await client.query(
+    `INSERT INTO company_service_orders
+       (company_id, service_id, profile_id, status, price, starts_at, expires_at,
+        seo_slug, verification_fast_track)
+     VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8) RETURNING *`,
+    [companyId, svc.id, userId, payable ?? Number(svc.price), startsAt, expiresAt, cleanSlug, verificationFastTrack]
+  )).rows[0];
+
+  // Прежний активный заказ той же услуги закрываем после вставки нового.
+  await client.query(
+    `UPDATE company_service_orders
+        SET status = 'expired', updated_at = now()
+      WHERE company_id = $1 AND service_id = $2
+        AND status = 'active' AND id <> $3`,
+    [companyId, svc.id, order.id]
+  );
+
+  if (PACKAGE_COMPANY_SERVICES[svc.code] || PACKAGE_USER_BOOSTS[svc.code]) {
+    await activatePackageContents(client, {
+      packageCode: svc.code,
+      companyId,
+      userId,
+      parentOrderId: order.id,
+      expiresAt,
+      cleanSlug,
+    });
+  }
+
+  const fastTrackIncluded = verificationFastTrack
+    || (PACKAGE_COMPANY_SERVICES[svc.code] || []).includes('co_verified');
+
+  return { order, expiresAt, cleanSlug, verificationFastTrack, fastTrackIncluded };
+}
+
 /** Применить эффект буста к объявлению. */
 async function applyBoostEffect(client, code, listingId, expiresAt) {
+  // GREATEST: новая услуга продлевает срок, но никогда не обрезает уже
+  // оплаченный (например, когда пакет даёт короткий буст поверх длинного VIP).
   if (code === 'vip') {
-    await client.query('UPDATE listings SET is_featured = true, featured_until = $1 WHERE id = $2', [expiresAt, listingId]);
+    await client.query(
+      `UPDATE listings
+          SET is_featured = true,
+              featured_until = GREATEST(COALESCE(featured_until, now()), $1)
+        WHERE id = $2`,
+      [expiresAt, listingId]
+    );
   } else if (code === 'highlight') {
-    await client.query('UPDATE listings SET is_highlighted = true, highlighted_until = $1 WHERE id = $2', [expiresAt, listingId]);
+    await client.query(
+      `UPDATE listings
+          SET is_highlighted = true,
+              highlighted_until = GREATEST(COALESCE(highlighted_until, now()), $1)
+        WHERE id = $2`,
+      [expiresAt, listingId]
+    );
   } else if (code === 'bump') {
-    await client.query("UPDATE listings SET status = 'boosted', promoted_until = $1 WHERE id = $2", [expiresAt, listingId]);
+    await client.query(
+      `UPDATE listings
+          SET status = 'boosted',
+              promoted_until = GREATEST(COALESCE(promoted_until, now()), $1)
+        WHERE id = $2`,
+      [expiresAt, listingId]
+    );
   }
 }
 
@@ -208,6 +456,10 @@ async function applyBoostEffect(client, code, listingId, expiresAt) {
  */
 export async function applyBoostCreditsToListings(client, userId, listingId) {
   let applied = 0;
+  // Только к опубликованному объявлению: создаваемое объявление всегда
+  // pending, и кредит «bump» не должен делать его публичным без модерации.
+  const target = (await client.query('SELECT status FROM listings WHERE id = $1', [listingId])).rows[0];
+  if (!target || !['active', 'boosted'].includes(target.status)) return 0;
   for (const code of ['bump', 'highlight', 'vip']) {
     const svc = (await client.query(
       'SELECT id FROM paid_services WHERE code = $1 AND is_active = true', [code]
@@ -309,20 +561,77 @@ async function canViewCompany(companyId, user) {
 }
 
 // -------------------------------------------------------
-// GET /api/services — каталог всех активных услуг
-// query: ?target=individual|company|package
+// GET /api/services — публичный каталог активных услуг.
+// Поштучные услуги компаний (target = 'company') из продажи убраны:
+// отдаём только individual и package. ?target=company вернёт пустой список.
 // -------------------------------------------------------
 router.get('/', asyncHandler(async (req, res) => {
   const target = req.query.target;
-  let q = 'SELECT * FROM paid_services WHERE is_active = true';
+  let q = "SELECT * FROM paid_services WHERE is_active = true AND target IN ('individual', 'package')";
   const params = [];
   if (target) {
     params.push(target);
-    q += ` AND target = $1`;
+    q += ` AND target = $${params.length}`;
   }
   q += ' ORDER BY sort_order ASC';
   const { rows } = await pool.query(q, params);
   res.json({ services: rows });
+}));
+
+// -------------------------------------------------------
+// GET /api/services/packages/matrix — матрица сравнения пакетов
+// Публично. Строки матрицы строятся из реального состава пакетов
+// (PACKAGE_COMPANY_SERVICES / PACKAGE_USER_BOOSTS), а не из маркетингового
+// текста: что пакет реально даёт, то и в таблице.
+// -------------------------------------------------------
+router.get('/packages/matrix', asyncHandler(async (_req, res) => {
+  const { rows } = await pool.query(
+    `SELECT code, name, price, currency, listing_limit
+       FROM paid_services
+      WHERE is_active = true AND code IN ('pkg_basic', 'pkg_advanced', 'pkg_premium')
+      ORDER BY sort_order`
+  );
+  const packages = rows.map((row) => {
+    const included = PACKAGE_COMPANY_SERVICES[row.code] ?? [];
+    const boosts = PACKAGE_USER_BOOSTS[row.code] ?? {};
+    return {
+      code: row.code,
+      name: row.name,
+      price: Number(row.price),
+      currency: row.currency,
+      features: {
+        listing_limit: row.listing_limit == null ? 'Без ограничений' : `До ${row.listing_limit}`,
+        bump: boosts.bump ?? 0,
+        highlight: boosts.highlight ?? 0,
+        verification: included.includes('co_verified'),
+        vip_magazine: included.includes('co_vip_magazine'),
+        unlimited: included.includes('co_unlimited'),
+        seo: included.includes('co_seo'),
+        ai_bot: included.includes('co_ai_bot'),
+        shop_promo: included.includes('co_shop_promo'),
+        premium_showcase: included.includes('co_premium_vitrina'),
+        analytics: included.includes('co_analytics'),
+        priority: row.code === 'pkg_premium',
+      },
+    };
+  });
+  res.json({
+    packages,
+    features: [
+      { key: 'listing_limit', label: 'Объявлений включено', type: 'text' },
+      { key: 'bump', label: 'Поднятие в топ', type: 'count' },
+      { key: 'highlight', label: 'Выделение цветом', type: 'count' },
+      { key: 'verification', label: 'Ускоренная проверка компании', type: 'bool' },
+      { key: 'vip_magazine', label: 'VIP-магазин', type: 'bool' },
+      { key: 'unlimited', label: 'Безлимит объявлений', type: 'bool' },
+      { key: 'seo', label: 'SEO-ссылка', type: 'bool' },
+      { key: 'ai_bot', label: 'AI-помощник в чате', type: 'bool' },
+      { key: 'shop_promo', label: 'Реклама магазина на главной', type: 'bool' },
+      { key: 'premium_showcase', label: 'Премиум-витрина', type: 'bool' },
+      { key: 'analytics', label: 'Расширенная аналитика', type: 'bool' },
+      { key: 'priority', label: 'Приоритет в каталоге', type: 'bool' },
+    ],
+  });
 }));
 
 // -------------------------------------------------------
@@ -334,7 +643,7 @@ router.get('/my', auth, asyncHandler(async (req, res) => {
      FROM user_service_orders uso
      JOIN paid_services ps ON ps.id = uso.service_id
      LEFT JOIN listings l ON l.id = uso.listing_id
-     WHERE uso.user_id = $1 AND uso.status = 'active'
+     WHERE uso.user_id = $1 AND uso.status = 'active' AND uso.expires_at > now()
      ORDER BY uso.expires_at DESC`,
     [req.user.id]
   );
@@ -356,6 +665,11 @@ router.post('/buy', auth, asyncHandler(async (req, res) => {
   if (svc.code === 'story') {
     return res.status(410).json({ error: 'Сторис создаётся через /api/stories' });
   }
+  // Здесь оформляются только услуги физлиц: пакеты компаний покупаются
+  // через /api/services/buy-company или /api/paid-services/:id/order.
+  if (svc.target !== 'individual') {
+    return res.status(400).json({ error: 'Эта услуга оформляется в разделе «Для компаний»' });
+  }
 
   // Для individual услуг на listing — проверяем ownership
   if (svc.target === 'individual' && listing_id) {
@@ -365,6 +679,15 @@ router.post('/buy', auth, asyncHandler(async (req, res) => {
     }
     if (lrow.company_id) {
       return res.status(400).json({ error: 'Индивидуальная услуга не может быть применена к объявлению компании' });
+    }
+  }
+
+  // Буст не должен публиковать немодерированное объявление: «bump» менял
+  // статус на boosted, и pending/blocked попадало в каталог в обход проверки.
+  if (svc.type === 'boost' && listing_id) {
+    const st = (await pool.query('SELECT status FROM listings WHERE id = $1', [listing_id])).rows[0];
+    if (!st || !['active', 'boosted'].includes(st.status)) {
+      return res.status(400).json({ error: 'Услугу можно применить только к опубликованному объявлению' });
     }
   }
 
@@ -395,9 +718,23 @@ router.post('/buy', auth, asyncHandler(async (req, res) => {
 
     await deductBalance(req.user.id, payable, `service:${svc.code}`, `Услуга: ${svc.name}`, client);
 
-    // Создаём запись о заказе
+    // Создаём запись о заказе.
     const startsAt = new Date();
-    const expiresAt = new Date(startsAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
+    let expiresAt = new Date(startsAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+    // Повторная покупка продлевает услугу. Раньше срок перезаписывался
+    // «сейчас + длительность», и докупка могла укоротить уже оплаченный период.
+    const untilColumn = svc.type === 'boost' && listing_id ? BOOST_UNTIL_COLUMN[svc.code] : null;
+    if (untilColumn) {
+      const current = (await client.query(
+        `SELECT ${untilColumn} AS until FROM listings WHERE id = $1 FOR UPDATE`,
+        [listing_id]
+      )).rows[0];
+      const currentUntil = current?.until ? new Date(current.until) : null;
+      if (currentUntil && currentUntil > startsAt) {
+        expiresAt = new Date(currentUntil.getTime() + durationDays * 24 * 60 * 60 * 1000);
+      }
+    }
 
     const { rows } = await client.query(
       `INSERT INTO user_service_orders (user_id, service_id, listing_id, status, price, starts_at, expires_at)
@@ -441,8 +778,16 @@ router.post('/buy', auth, asyncHandler(async (req, res) => {
       link: '/dashboard',
     });
 
+    // Клиент сразу обновляет карточку по этим флагам, не дожидаясь
+    // перезагрузки ленты.
+    const listingState = listing_id
+      ? (await pool.query(
+          'SELECT id, status, is_featured, is_highlighted, is_urgent FROM listings WHERE id = $1',
+          [listing_id]
+        )).rows[0] ?? null
+      : null;
     const profileUpdated = (await pool.query('SELECT balance FROM profiles WHERE id = $1', [req.user.id])).rows[0];
-    res.json({ order: rows[0], balance: profileUpdated.balance });
+    res.json({ order: rows[0], balance: profileUpdated.balance, listing: listingState });
   } catch (e) {
     await client.query('ROLLBACK');
     throw e;
@@ -505,12 +850,16 @@ router.get('/company/:companyId', auth, asyncHandler(async (req, res) => {
   // Пакет
   const pkg = await getCompanyPackage(companyId);
 
-  // Все активные отдельные услуги
+  // Активные услуги: дочерние услуги пакетов (price = 0, target = company)
+  // и привязанные к пакету заказы не показываем — для клиента это одна
+  // строка пакета. Легаси-заказы с оплатой остаются видимыми до срока.
   const { rows: orders } = await pool.query(
     `SELECT cso.*, ps.code, ps.name, ps.type
      FROM company_service_orders cso
      JOIN paid_services ps ON ps.id = cso.service_id
-     WHERE cso.company_id = $1 AND cso.status = 'active'
+     WHERE cso.company_id = $1 AND cso.status = 'active' AND cso.expires_at > now()
+       AND cso.parent_order_id IS NULL
+       AND NOT (cso.price = 0 AND ps.target = 'company')
      ORDER BY cso.expires_at DESC`,
     [companyId]
   );
@@ -523,41 +872,30 @@ router.get('/company/:companyId', auth, asyncHandler(async (req, res) => {
 // body: { service_id, company_id, listing_id? }
 // -------------------------------------------------------
 router.post('/buy-company', auth, asyncHandler(async (req, res) => {
-  const { service_id, company_id, listing_id, seo_slug } = req.body;
+  const { service_id, company_id, seo_slug } = req.body;
   if (!service_id || !company_id) return res.status(400).json({ error: 'service_id и company_id обязательны' });
 
   const svc = (await pool.query('SELECT * FROM paid_services WHERE id = $1 AND is_active = true', [service_id])).rows[0];
   if (!svc) return res.status(404).json({ error: 'Услуга не найдена' });
+  // Адрес магазина покупается только через /services/domain/buy, где есть
+  // проверка имени, модерация и создание заявки. Через общую покупку деньги
+  // списывались бы без какого-либо эффекта.
+  if (['co_domain_rent', 'co_domain_buy'].includes(svc.code)) {
+    if (!(await isShopDomainsEnabled())) {
+      return res.status(403).json({ error: 'Услуга адресов магазинов временно недоступна' });
+    }
+    return res.status(400).json({ error: 'Адрес магазина оформляется в разделе «Поддомен магазина»' });
+  }
   if (svc.target === 'individual') return res.status(400).json({ error: 'Эта услуга не для компаний' });
-  // co_verified/verified_seller дают только «ускоренную проверку»: отметку
-  // в заказе и уведомление. Бейдж is_verified НЕ выставляется — его даёт
-  // только админ через /api/admin/companies/verification/:id/approve.
-  const verificationFastTrack = VERIFIED_SERVICE_CODES.includes(svc.code);
-
-  // Validate SEO slug. Уникальность проверяем внутри транзакции ( ниже ),
-  // иначе два параллельных запроса оба видели свободный slug и оба писали его.
-  let cleanSlug = null;
-  if (svc.requires_slug || PACKAGE_WITH_SEO.has(svc.code)) {
-    if (!seo_slug || typeof seo_slug !== 'string' || seo_slug.trim().length < 3) {
-      return res.status(400).json({ error: 'Введите URL-адрес для SEO-ссылки (минимум 3 символа, латиница)' });
-    }
-    cleanSlug = seo_slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-');
-    if (cleanSlug !== seo_slug.trim()) {
-      return res.status(400).json({ error: 'URL может содержать только латинские буквы, цифры и дефис' });
-    }
+  // Поштучные услуги компаний убраны из продажи: компаниям доступны только
+  // пакеты, состав которых активируется дочерними заказами.
+  if (svc.target !== 'package' || !COMPANY_PACKAGE_CODES.has(svc.code)) {
+    return res.status(400).json({ error: 'Поштучные услуги для компаний отключены. Выберите пакет в разделе «Для компаний».' });
   }
 
   // Проверяем ownership компании (owner или модератор)
   const co = (await pool.query('SELECT user_id FROM companies WHERE id = $1', [company_id])).rows[0];
   if (!co) return res.status(404).json({ error: 'Компания не найдена' });
-
-  // Если указан listing_id, проверяем, что он принадлежит компании
-  if (listing_id) {
-    const lrow = (await pool.query('SELECT company_id FROM listings WHERE id = $1', [listing_id])).rows[0];
-    if (!lrow || lrow.company_id !== company_id) {
-      return res.status(403).json({ error: 'Объявление не принадлежит указанной компании' });
-    }
-  }
   const isOwner = co.user_id === req.user.id;
   if (!isOwner) {
     const mem = (await pool.query(
@@ -569,28 +907,11 @@ router.post('/buy-company', auth, asyncHandler(async (req, res) => {
     }
   }
 
-  const { price, durationDays } = validateServicePriceAndDuration(svc);
+  // Отрицательная цена увеличивала бы баланс при списании — проверяем до BEGIN.
+  const { price } = validateServicePriceAndDuration(svc);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-
-    // SEO-ссылка: транзакционная блокировка по значению slug. Advisory lock
-    // сериализует даже случай, когда строки с таким slug ещё нет, а
-    // уникальный partial index (см. отчёт по миграциям) добивает гонку.
-    if (cleanSlug) {
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [cleanSlug]);
-      const existing = (await client.query(
-        `SELECT cso.id FROM company_service_orders cso
-         JOIN paid_services ps ON ps.id = cso.service_id
-         WHERE cso.seo_slug = $1 AND cso.status = 'active'
-           AND cso.expires_at > now() AND ps.code = 'co_seo'
-         FOR UPDATE OF cso`,
-        [cleanSlug]
-      )).rows;
-      if (existing.length > 0) {
-        throw new HttpError(409, 'Этот URL уже занят. Выберите другой.');
-      }
-    }
 
     let payable = price;
     const promoCode = (req.body || {}).promo_code;
@@ -610,89 +931,31 @@ router.post('/buy-company', auth, asyncHandler(async (req, res) => {
 
     await deductBalance(req.user.id, payable, `company_service:${svc.code}`, `Услуга компании: ${svc.name}`, client);
 
-    const startsAt = new Date();
-    const expiresAt = new Date(startsAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
-
-    const { rows } = await client.query(
-      `INSERT INTO company_service_orders
-         (company_id, service_id, profile_id, status, price, starts_at, expires_at,
-          seo_slug, verification_fast_track)
-       VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8) RETURNING *`,
-      [company_id, svc.id, req.user.id, payable, startsAt, expiresAt, cleanSlug, verificationFastTrack]
-    );
-
-    // Пакет даёт реальные дочерние услуги, а не только текст на /pricing.
-    if (PACKAGE_COMPANY_SERVICES[svc.code] || PACKAGE_USER_BOOSTS[svc.code]) {
-      await activatePackageContents(client, {
-        packageCode: svc.code,
-        companyId: company_id,
-        userId: req.user.id,
-        expiresAt,
-        durationDays,
-        cleanSlug,
-      });
-    }
-
-    // Реклама магазина: создаём/продлеваем размещение в той же транзакции,
-    // что и списание баланса. Повторная покупка продлевает срок от текущей
-    // даты окончания, а не «съедает» оставшиеся дни.
-    if (svc.code === 'co_shop_promo') {
-      await client.query(
-        `INSERT INTO company_shop_promotions
-           (company_id, order_id, user_id, starts_at, expires_at, status)
-         VALUES ($1, $2, $3, $4, $5, 'active')
-         ON CONFLICT (company_id) DO UPDATE SET
-           order_id = EXCLUDED.order_id,
-           user_id = EXCLUDED.user_id,
-           starts_at = EXCLUDED.starts_at,
-           expires_at = GREATEST(company_shop_promotions.expires_at, now()) + ($6 || ' days')::interval,
-           status = 'active',
-           updated_at = now()`,
-        [company_id, rows[0].id, req.user.id, startsAt, expiresAt, Math.max(1, Math.round(durationDays))]
-      );
-    }
-
-    // Буст объявления: без этой ветки деньги списывались и заказ создавался,
-    // но эффект (company_boosts) не появлялся — в отличие от второго пути
-    // покупки /api/paid-services/:id/order.
-    if (svc.type === 'boost' && listing_id) {
-      await client.query(
-        `INSERT INTO company_boosts (listing_id, company_id, boost_type, expires_at, is_active)
-         VALUES ($1, $2, $3, $4, true)
-         ON CONFLICT (listing_id, boost_type) WHERE is_active DO UPDATE SET
-           expires_at = GREATEST(company_boosts.expires_at, now()) + ($5 || ' days')::interval`,
-        [
-          listing_id,
-          company_id,
-          svc.code === 'boost_top' ? 'top'
-            : svc.code === 'highlight' || svc.code === 'co_highlight' ? 'highlight'
-              : svc.code === 'co_bump' ? 'top'
-                : 'featured',
-          expiresAt,
-          Math.max(1, Math.round(durationDays)),
-        ]
-      );
-    }
+    const { order, expiresAt, fastTrackIncluded } = await createCompanyPackageOrderTx(client, {
+      svc,
+      companyId: company_id,
+      userId: req.user.id,
+      seoSlug: seo_slug,
+      payable,
+    });
 
     await client.query('COMMIT');
 
-    // Бейдж is_verified НЕ выставляется покупкой. Активный заказ — источник
-    // истины для срока услуги; верификацию решает только администратор.
-    // См. resetExpiredCompanyServiceFlags для устаревших колонок.
-
+    // Бейдж is_verified НЕ выставляется покупкой: верификацию решает только
+    // администратор. Пакет лишь даёт ускоренную проверку реквизитов.
     await createNotification({
       userId: req.user.id,
       type: 'payment',
-      title: 'Услуга компании активирована',
-      message: `Услуга «${svc.name}» активирована до ${expiresAt.toLocaleDateString('ru-RU')}`
-        + (verificationFastTrack
+      title: 'Пакет компании активирован',
+      message: `Пакет «${svc.name}» активирован до ${expiresAt.toLocaleDateString('ru-RU')}`
+        + (fastTrackIncluded
           ? '. Ускоренная проверка реквизитов: бейдж выставит администратор после проверки'
           : ''),
       link: '/dashboard/company',
     });
 
     const profileUpdated = (await pool.query('SELECT balance FROM profiles WHERE id = $1', [req.user.id])).rows[0];
-    res.json({ order: rows[0], balance: profileUpdated.balance });
+    res.json({ order, balance: profileUpdated.balance, listing: null });
   } catch (e) {
     await client.query('ROLLBACK');
     throw e;
@@ -1065,7 +1328,7 @@ router.post('/domain/buy', auth, asyncHandler(async (req, res) => {
       type: 'domain',
       title: 'Новая заявка на адрес магазина',
       message: `${name}.okiok.ru — ${mode === 'buy' ? 'покупка' : 'аренда'}, компания ${co.name || companyId}`,
-      link: '/admin?tab=domains',
+      link: '/admin/domains',
     }).catch(() => {});
     await createNotification({
       userId: req.user.id,
@@ -1185,7 +1448,7 @@ router.get('/analytics/:companyId', auth, asyncHandler(async (req, res) => {
   // Проверяем, есть ли активная аналитика
   const hasAnalytics = await hasActiveCompanyService(companyId, 'co_analytics');
   if (!hasAnalytics) {
-    return res.status(403).json({ error: 'Аналитика не подключена. Купите услугу «Аналитика» в разделе платных услуг.' });
+    return res.status(403).json({ error: 'Аналитика не подключена. Расширенная аналитика входит в пакет «Премиум» — подключите его в разделе тарифов.' });
   }
 
   const days = period === 'week' ? 7 : period === 'quarter' ? 90 : 30;

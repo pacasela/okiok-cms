@@ -132,7 +132,12 @@ ON CONFLICT (slug) DO NOTHING;
 
 -- =========================================================
 -- STORIES (3 per company, fixed UUIDs -> idempotent)
+--
+-- Шопсы — только видео (сервер отклоняет картинки/HTML/аудио), поэтому
+-- демо-записи ниже больше не используются: они оставлены только как
+-- исторический сид картинок и закомментированы целиком.
 -- =========================================================
+/*
 INSERT INTO company_stories (id, company_id, media_url, media_type, caption, expires_at, is_active, views)
 SELECT * FROM (VALUES
   ('22222222-2222-2222-2222-000000000001'::uuid, (SELECT id FROM companies WHERE slug='avtostok-moskva'), 'https://images.pexels.com/photos/164634/pexels-photo-164634.jpeg?auto=compress&cs=tinysrgb&h=650&w=940', 'image', 'Новые поступления!', now() + interval '24 hours', true, 187),
@@ -161,6 +166,7 @@ SELECT * FROM (VALUES
   ('22222222-2222-2222-2222-000000000024'::uuid, (SELECT id FROM companies WHERE slug='sporttovary'), 'https://images.pexels.com/photos/36450314/pexels-photo-36450314.jpeg?auto=compress&cs=tinysrgb&h=650&w=940', 'image', 'Велосипеды 2024 сезона', now() + interval '24 hours', true, 87)
 ) AS v(id, company_id, media_url, media_type, caption, expires_at, is_active, views)
 ON CONFLICT (id) DO NOTHING;
+*/
 
 -- =========================================================
 -- PINNED POSTS (1 per company, fixed UUIDs -> idempotent)

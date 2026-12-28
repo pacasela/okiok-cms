@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: board_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/board_ci
+      INTEGRATION_DATABASE_URL: postgres://postgres:postgres@localhost:5432/board_ci
+      JWT_SECRET: ci-only-secret-0123456789abcdef0123456789abcdef
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Migrations on a clean database
+        run: npm run migrate
+
+      - name: Tests (unit + integration)
+        run: npm test
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: No private keys or AWS keys in tracked files
+        run: |
+          if git grep -nE 'BEGIN (RSA|EC|OPENSSH|DSA) PRIVATE KEY|AKIA[0-9A-Z]{16}' -- ':!docs' ':!*.md'; then
+            echo 'Возможный секрет в репозитории'; exit 1
+          fi
+          echo 'OK: секретов не найдено'

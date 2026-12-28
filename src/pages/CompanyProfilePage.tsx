@@ -3,7 +3,7 @@ import {
   Star, Phone, Mail, Globe, MapPin, Clock, BadgeCheck, Users,
   Store, Eye, Heart, MessageSquare, ExternalLink, Gavel, Tag,
   MessageCircle, Send, Instagram, Youtube, Facebook, Search, X,
-  Grid2X2, ChevronRight, Megaphone, Package,
+  Grid2X2, ChevronRight, Megaphone, Package, Pencil, Trash2,
 } from 'lucide-react';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { AppLayout } from '@/components/AppLayout';
@@ -12,6 +12,8 @@ import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { ListingCard, ListingCardSkeleton } from '@/components/ListingCard';
 import { ReviewsSection } from '@/components/ReviewsSection';
 import { useSEO } from '@/lib/seo';
+import { Modal } from '@/components/Modal';
+import { toast } from '@/components/Toast';
 import { AnimatedNumber } from '@/components/ui/AnimatedNumber';
 import { navigate, redirectToAuthCurrent } from '@/lib/router';
 import { useAuth } from '@/lib/auth';
@@ -21,10 +23,12 @@ import {
   toggleSubscribe, findOrCreateConversation,
   fetchListingsForCompanyBoost, fetchCompanyCategories,
   fetchCompanyProducts, fetchCompanyShopInfo,
+  fetchMyCompanies,
+  updateCompany, deleteCompany,
 } from '@/lib/api';
 import type {
   Company, Listing, CompanyStory, CompanyPost, SiteSettings, Category,
-  SocialLink, CompanyCategory, CompanyShopInfo,
+  SocialLink, CompanyCategory, CompanyShopInfo, MyCompany,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { safeExternalUrl } from '@/lib/url';
@@ -84,6 +88,7 @@ function pluralGoods(n: number): string {
  */
 export function CompanyProfilePage({ slug, settings, categories, onSearch }: CompanyProfilePageProps) {
   const { user } = useAuth();
+  const [myCompany, setMyCompany] = useState<MyCompany | null>(null);
   const [company, setCompany] = useState<Company | null>(null);
   const [shopInfo, setShopInfo] = useState<CompanyShopInfo>({});
   const [listings, setListings] = useState<Listing[]>([]);
@@ -97,6 +102,19 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
   const [tab, setTab] = useState<ProfileTab>('listings');
   const [auctions, setAuctions] = useState<Listing[]>([]);
   const [activePromos, setActivePromos] = useState<Listing[]>([]);
+
+  // Редактирование/удаление магазина прямо со страницы витрины.
+  const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editWebsite, setEditWebsite] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [savingShop, setSavingShop] = useState(false);
+  const [deletingShop, setDeletingShop] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
 
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('');
@@ -140,8 +158,14 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
       const boost = await fetchListingsForCompanyBoost(c.id).catch(() => []);
       setActivePromos(boost);
       if (user) {
-        const isSub = await isSubscribed(c.id).catch(() => false);
+        const [isSub, mine] = await Promise.all([
+          isSubscribed(c.id).catch(() => false),
+          fetchMyCompanies().catch(() => [] as MyCompany[]),
+        ]);
         setSubscribed(isSub);
+        setMyCompany(mine.find((m) => m.id === c.id) ?? null);
+      } else {
+        setMyCompany(null);
       }
     } catch {
       // Не удалось загрузить саму компанию — это уже 404/ошибка.
@@ -218,6 +242,56 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
     if (id) navigate(`/shops?story=${encodeURIComponent(id)}`);
   }
 
+  function openShopEdit() {
+    if (!view) return;
+    setEditName(view.name ?? '');
+    setEditDescription(view.description ?? '');
+    setEditPhone(view.phone ?? '');
+    setEditEmail(view.email ?? '');
+    setEditWebsite(view.website ?? '');
+    setEditAddress(view.address ?? '');
+    setEditOpen(true);
+  }
+
+  async function saveShopEdit() {
+    if (!company) return;
+    if (!editName.trim()) {
+      toast.error('Введите название магазина');
+      return;
+    }
+    setSavingShop(true);
+    try {
+      const updated = await updateCompany(company.id, {
+        name: editName.trim(),
+        description: editDescription.trim(),
+        phone: editPhone.trim(),
+        email: editEmail.trim(),
+        website: editWebsite.trim(),
+        address: editAddress.trim(),
+      });
+      setCompany(updated);
+      setEditOpen(false);
+      toast.success('Магазин обновлён');
+    } catch (e) {
+      toast.error(e instanceof Error && e.message ? e.message : 'Не удалось сохранить магазин');
+    } finally {
+      setSavingShop(false);
+    }
+  }
+
+  async function confirmShopDelete() {
+    if (!company) return;
+    setDeletingShop(true);
+    try {
+      await deleteCompany(company.id);
+      toast.success('Магазин удалён');
+      navigate('/stores');
+    } catch (e) {
+      toast.error(e instanceof Error && e.message ? e.message : 'Не удалось удалить магазин');
+      setDeletingShop(false);
+    }
+  }
+
   // Копирование контактов вынесено в <CopyButton />.
 
   // Данные /shop являются дополнением к профилю: null-поля уже отфильтрованы
@@ -256,8 +330,15 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
     );
   }
 
-  const canRespond = !!user && user.id === view.user_id;
-  const isOwner = user?.id === view.user_id;
+  // Участие в компании определяем по /companies/my: владелец, модератор или
+  // совпадение user_id (на случай, если список ещё не успел загрузиться).
+  const membership = myCompany && myCompany.id === view.id ? myCompany : null;
+  const isOwner = membership
+    ? membership.is_owner === true || membership.role === 'owner' || user?.id === view.user_id
+    : !!user && user.id === view.user_id;
+  const isMember = isOwner || !!membership;
+  const canManageCategories = isOwner || !!membership?.can_manage_products;
+  const canRespond = isOwner || !!membership?.can_respond_reviews;
   const rating = Number(view.rating ?? 0);
   const reviews = Number(view.reviews_count ?? 0);
   const productCount = totalProducts || listings.length ||
@@ -420,7 +501,7 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
         </div>
 
         <div className="ok-shop-actions">
-          {!isOwner && (
+          {!isMember && (
             <button type="button" className={cn('btn', subscribed ? 'btn-tonal' : 'btn-outline')} onClick={handleSubscribe}>
               <Heart size={16} fill={subscribed ? 'currentColor' : 'none'} />
               {subscribed ? 'Вы подписаны' : 'Подписаться'}
@@ -431,17 +512,27 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
               <Phone size={16} /> Позвонить
             </a>
           )}
-          {user && !isOwner && (
+          {user && !isMember && (
             <button type="button" className="btn btn-primary" onClick={() => void openChatWithCompany()}>
               <MessageSquare size={16} /> Написать
             </button>
           )}
-          {isOwner && (
-            <button type="button" className="btn btn-primary" onClick={() => navigate('/dashboard/shop')}>
+          {isMember && (
+            <button type="button" className="btn btn-primary" onClick={() => navigate('/dashboard/company')}>
               <Grid2X2 size={16} /> Управление витриной
             </button>
           )}
-          {!isOwner && view && (
+          {isOwner && (
+            <>
+              <button type="button" className="btn btn-outline" onClick={openShopEdit}>
+                <Pencil size={16} /> Редактировать
+              </button>
+              <button type="button" className="btn btn-danger" onClick={() => { setDeleteConfirmText(''); setDeleteOpen(true); }}>
+                <Trash2 size={16} /> Удалить
+              </button>
+            </>
+          )}
+          {!isMember && view && (
             <ReportButton
               targetType="store"
               targetId={view.id}
@@ -583,9 +674,9 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
             <div className="ok-empty-state ok-shop-empty">
               <Grid2X2 size={42} />
               <h3>Категорий пока нет</h3>
-              <p>Владелец магазина может создать категории в разделе «Витрина магазина» личного кабинета — так товары удобнее группировать.</p>
-              {isOwner && (
-                <button type="button" className="btn btn-primary" onClick={() => navigate('/dashboard/shop')}>
+              <p>Категории магазина создаются в разделе «Категории товаров» кабинета компании — так товары удобнее группировать.</p>
+              {canManageCategories && (
+                <button type="button" className="btn btn-primary" onClick={() => navigate('/dashboard/company')}>
                   Управлять категориями
                 </button>
               )}
@@ -694,6 +785,48 @@ export function CompanyProfilePage({ slug, settings, categories, onSearch }: Com
           <ReviewsSection targetType="company" targetId={view.id} canRespond={canRespond} />
         </div>
       )}
+
+      <Modal open={editOpen && isOwner} onClose={() => setEditOpen(false)} title="Редактировать магазин" size="md">
+        <label className="label">Название</label>
+        <input className="input mb-3" value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={120} />
+        <label className="label">Описание</label>
+        <textarea className="input mb-3 resize-none" rows={4} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} maxLength={5000} />
+        <label className="label">Телефон</label>
+        <input className="input mb-3" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} maxLength={40} />
+        <label className="label">Email</label>
+        <input className="input mb-3" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} maxLength={120} />
+        <label className="label">Сайт</label>
+        <input className="input mb-3" value={editWebsite} onChange={(e) => setEditWebsite(e.target.value)} maxLength={200} />
+        <label className="label">Адрес</label>
+        <input className="input mb-3" value={editAddress} onChange={(e) => setEditAddress(e.target.value)} maxLength={300} />
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-outline flex-1" onClick={() => setEditOpen(false)} disabled={savingShop}>Отмена</button>
+          <button type="button" className="btn btn-primary flex-1" onClick={saveShopEdit} disabled={savingShop}>
+            {savingShop ? 'Сохранение…' : 'Сохранить'}
+          </button>
+        </div>
+      </Modal>
+
+      <Modal open={deleteOpen && isOwner} onClose={() => setDeleteOpen(false)} title="Удалить магазин?" size="sm">
+        <p style={{ fontSize: 14, lineHeight: 1.6, marginBottom: 10 }}>
+          Магазин и его витрина будут удалены навсегда. Это действие необратимо.
+        </p>
+        <p className="ok-muted" style={{ fontSize: 13, marginBottom: 8 }}>
+          Для подтверждения введите название магазина: <strong>{company?.name}</strong>
+        </p>
+        <input className="input mb-3" value={deleteConfirmText} onChange={(e) => setDeleteConfirmText(e.target.value)} />
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-outline flex-1" onClick={() => setDeleteOpen(false)} disabled={deletingShop}>Отмена</button>
+          <button
+            type="button"
+            className="btn btn-danger flex-1"
+            onClick={confirmShopDelete}
+            disabled={deletingShop || deleteConfirmText.trim() !== (company?.name ?? '').trim()}
+          >
+            {deletingShop ? 'Удаление…' : 'Удалить'}
+          </button>
+        </div>
+      </Modal>
     </AppLayout>
   );
 }

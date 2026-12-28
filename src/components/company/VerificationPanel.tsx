@@ -4,7 +4,7 @@ import { toast } from '@/components/Toast';
 import {
   fetchCompanyVerification,
   submitCompanyVerification,
-  uploadFile,
+  uploadPrivateFile,
 } from '@/lib/api';
 import type { Company, CompanyVerificationInfo, CompanyVerificationStatus } from '@/lib/types';
 import { getErrorMessage, formatDateTime, cn } from '@/lib/utils';
@@ -94,7 +94,7 @@ export function VerificationPanel({ company, onChanged }: {
     if (!files.length) return;
     setUploading(true);
     try {
-      const urls = await Promise.all(files.map((file) => uploadFile(file)));
+      const urls = await Promise.all(files.map((file) => uploadPrivateFile(file)));
       setDocuments((prev) => [...prev, ...urls]);
       toast.success(`Загружено документов: ${urls.length}`);
     } catch (err) {

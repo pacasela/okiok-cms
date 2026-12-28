@@ -22,6 +22,7 @@ import { useSEO } from '@/lib/seo';
 import {
   fetchListingById, createListing, updateListing, uploadFile,
   fetchMyCompanies, fetchCompanyCategories, setListingCompanyCategory,
+  generateListingText, suggestCategory, type CategorySuggestion,
 } from '@/lib/api';
 import { slugify, cn, getErrorMessage } from '@/lib/utils';
 import { useGeography } from '@/lib/useGeography';
@@ -42,6 +43,7 @@ import { isEmptyValue, isFieldVisible, toApiFilters } from '@/features/classific
 import {
   buildPreviewSections,
   groupsForStep,
+  reorderContentFirst,
   stepsFromSchema,
 } from '@/features/classification/scenario';
 import type {
@@ -51,7 +53,7 @@ import type {
   DictItem,
   ScenarioStep,
 } from '@/features/classification/types';
-import { AlertTriangle, Camera, Eye, FileText, LayoutGrid, MapPin, Tag, Video, Wallet, Store } from 'lucide-react';
+import { AlertTriangle, Camera, Eye, FileText, LayoutGrid, MapPin, Tag, Video, Wallet, Store, Sparkles } from 'lucide-react';
 
 /**
  * Шаги по умолчанию. Используются только до выбора категории — после этого
@@ -59,9 +61,9 @@ import { AlertTriangle, Camera, Eye, FileText, LayoutGrid, MapPin, Tag, Video, W
  * отсутствии — legacy-сценарий с теми же шестью шагами).
  */
 const FALLBACK_STEPS: WizardStepDef[] = [
-  { id: 'category', label: 'Категория', short: 'Раздел', hint: 'Выберите раздел — от него зависят параметры объявления.', Icon: LayoutGrid },
-  { id: 'photos', label: 'Фотографии', short: 'Фото', hint: 'Добавьте фотографии и, при желании, видео.', Icon: Camera },
   { id: 'content', label: 'Название и описание', short: 'Описание', hint: 'Расскажите о товаре так, чтобы его было легко найти.', Icon: FileText },
+  { id: 'category', label: 'Категория', short: 'Раздел', hint: 'ИИ предложит раздел по тексту, но выбрать можно любой.', Icon: LayoutGrid },
+  { id: 'photos', label: 'Фотографии', short: 'Фото', hint: 'Добавьте фотографии и, при желании, видео.', Icon: Camera },
   { id: 'details', label: 'Характеристики и цена', short: 'Цена', hint: 'Заполните параметры категории и укажите стоимость.', Icon: Tag },
   { id: 'contacts', label: 'Город и контакты', short: 'Контакты', hint: 'Покупатели увидят ваш город и способ связи.', Icon: MapPin },
   { id: 'review', label: 'Проверка', short: 'Публикация', hint: 'Проверьте объявление перед отправкой на модерацию.', Icon: Eye },
@@ -104,6 +106,7 @@ interface FormSnapshot {
   title: string;
   description: string;
   price: string;
+  oldPrice: string;
   currency: string;
   categoryChain: string[];
   city: string;
@@ -127,6 +130,7 @@ const EMPTY_SNAPSHOT: FormSnapshot = {
   title: '',
   description: '',
   price: '',
+  oldPrice: '',
   currency: 'RUB',
   categoryChain: [],
   city: '',
@@ -206,6 +210,7 @@ function snapshotFromListing(listing: Listing, categories: Category[]): FormSnap
     title: listing.title ?? '',
     description: listing.description ?? '',
     price: listing.price == null ? '' : String(listing.price),
+    oldPrice: listing.old_price == null ? '' : String(listing.old_price),
     currency: listing.currency ?? 'RUB',
     categoryChain: categoryChainFor(categories, listing.category_id),
     city: listing.city ?? '',
@@ -241,6 +246,9 @@ function snapshotFromDraft(payload: LegacyAnyRecord, fallback: FormSnapshot): Fo
     title: typeof payload.title === 'string' ? payload.title : fallback.title,
     description: typeof payload.description === 'string' ? payload.description : fallback.description,
     price: payload.price == null ? fallback.price : String(payload.price),
+    oldPrice: payload.oldPrice == null && payload.old_price == null
+      ? fallback.oldPrice
+      : String(payload.oldPrice ?? payload.old_price),
     currency: typeof payload.currency === 'string' ? payload.currency : fallback.currency,
     categoryChain: chain,
     city: typeof payload.city === 'string' ? payload.city : fallback.city,
@@ -350,6 +358,9 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('');
+  const [oldPrice, setOldPrice] = useState('');
+  const [aiTextBusy, setAiTextBusy] = useState(false);
+  const [aiCategory, setAiCategory] = useState<CategorySuggestion | null>(null);
   const [currency, setCurrency] = useState('RUB');
   const [categoryChain, setCategoryChain] = useState<string[]>([]);
   const [city, setCity] = useState('');
@@ -380,7 +391,12 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
   // Шаги приходят из сценария. До загрузки схемы используется резервный набор,
   // чтобы экран категории был доступен сразу.
   const steps = useMemo(() => stepsFromSchema(schema), [schema]);
-  const scenarioSteps: ScenarioStep[] = schema?.steps ?? [];
+  // Тот же порядок, что и у steps: иначе pick() и renderStepFields()
+  // сопоставили бы шаг с чужим сценарием.
+  const scenarioSteps: ScenarioStep[] = useMemo(
+    () => reorderContentFirst(schema?.steps ?? []),
+    [schema]
+  );
 
   function pick(source: Record<string, string>, index: number): Record<string, string> {
     const stepDef = steps[index];
@@ -504,6 +520,7 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
     setTitle(s.title);
     setDescription(s.description);
     setPrice(s.price);
+    setOldPrice(s.oldPrice);
     setCurrency(s.currency);
     setCategoryChain(s.categoryChain);
     setCity(s.city);
@@ -633,12 +650,12 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
 
   // --- Автосохранение черновика -----------------------------------------
   const autosavePayload = useMemo(() => ({
-    title, description, price, currency, categoryChain, city, district, images,
+    title, description, price, oldPrice, currency, categoryChain, city, district, images,
     videoUrl, phone, hidePhone, condition, attributeValues, step,
     step_id: steps[step]?.id ?? 'category',
     scenario_version: scenarioVersion,
     scenario_key: scenarioKey,
-  }), [title, description, price, currency, categoryChain, city, district, images,
+  }), [title, description, price, oldPrice, currency, categoryChain, city, district, images,
       videoUrl, phone, hidePhone, condition, attributeValues, step, steps, scenarioVersion, scenarioKey]);
   const firstAutosave = useRef(true);
 
@@ -660,6 +677,35 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
   const childrenOf = (parentId: string) => categories.filter(
     (c) => c.parent_id === parentId && c.is_active && !c.is_archived,
   );
+
+  // --- ИИ-подсказка категории по названию/описанию ----------------------
+  // Срабатывает только на шаге категории и пока пользователь ничего не выбрал.
+  // Индекс шага берём из steps напрямую: currentKind считается ниже, после
+  // ранних return, а хуки там вызывать нельзя.
+  const aiStepKind = scenarioSteps[step]?.kind ?? steps[step]?.id ?? '';
+  useEffect(() => {
+    if (aiStepKind !== 'category' || categoryChain.length > 0) {
+      setAiCategory(null);
+      return;
+    }
+    const text = `${title} ${description}`.trim();
+    if (text.length < 8) {
+      setAiCategory(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      suggestCategory({ title, description })
+        .then((list) => {
+          if (!cancelled) setAiCategory(list[0] ?? null);
+        })
+        .catch(() => {});
+    }, 700);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [aiStepKind, title, description, categoryChain.length]);
   const categoryChainNames = useMemo(() => {
     const byId = new Map(categories.map((c) => [c.id, c]));
     return categoryChain.map((id) => byId.get(id)?.name ?? (id === selectedCategoryId ? schema?.category.name ?? id : id));
@@ -676,12 +722,57 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
     setSchema(null);
   }
 
+  /** Применить рекомендацию ИИ: выставляем всю цепочку категории сразу. */
+  function applyAiCategory() {
+    if (!aiCategory) return;
+    filtersUserChanged.current = true;
+    attributeValuesDirty.current = false;
+    valuesRef.current = {};
+    setCategoryChain(aiCategory.path.map((p) => p.id));
+    setAttributeValues({});
+    setDictLabels({});
+    setSchema(null);
+    setAiCategory(null);
+    toast.success('Категория выбрана по рекомендации ИИ');
+  }
+
+  /** Сгенерировать название и описание объявления через ИИ. */
+  async function generateWithAi() {
+    if (!title.trim() && !description.trim()) {
+      toast.error('Сначала напишите хотя бы название или пару слов описания');
+      return;
+    }
+    setAiTextBusy(true);
+    try {
+      const result = await generateListingText({
+        title,
+        description,
+        categoryName: categoryPath || undefined,
+      });
+      if (result.title) setTitle(result.title.slice(0, 100));
+      if (result.description) setDescription(result.description);
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next.title;
+        delete next.description;
+        return next;
+      });
+      toast.success('Черновик текста готов — проверьте и отредактируйте');
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'ИИ не ответил, попробуйте позже'));
+    }
+    setAiTextBusy(false);
+  }
+
   function collectErrors(): Record<string, string> {
     const errs: Record<string, string> = {};
     if (title.trim().length < 5) errs.title = 'Заголовок должен быть не менее 5 символов';
     if (title.trim().length > 100) errs.title = 'Заголовок слишком длинный (макс 100 символов)';
     if (description.trim().length < 10) errs.description = 'Описание должно быть не менее 10 символов';
     if (!price || Number(price) < 0) errs.price = 'Укажите цену';
+    if (oldPrice && Number(oldPrice) > 0 && Number(oldPrice) <= Number(price)) {
+      errs.oldPrice = 'Старая цена должна быть больше текущей';
+    }
     if (!selectedCategoryId) errs.category = 'Выберите категорию';
     if (!city) errs.city = 'Выберите город';
     else if (!geoLoading && geoCities.length > 0 && !geoCities.some((c) => c.name === city)) {
@@ -796,6 +887,7 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
       title: title.trim(),
       description: description.trim(),
       price: Number(price),
+      old_price: oldPrice ? Number(oldPrice) : null,
       currency,
       category_id: selectedCategoryId,
       city,
@@ -990,6 +1082,21 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
       </div>
       {errors.price && <p className="ok-field-error">{errors.price}</p>}
 
+      <label className="ok-field">
+        Старая цена <span className="ok-muted">(необязательно)</span>
+        <input
+          type="number"
+          value={oldPrice}
+          onChange={(e) => setOldPrice(e.target.value)}
+          placeholder="Например, 15990"
+          min={0}
+        />
+      </label>
+      <p className="ok-muted" style={{ fontSize: 12, marginTop: -8 }}>
+        Покажем её зачёркнутой рядом с новой ценой, если она больше текущей.
+      </p>
+      {errors.oldPrice && <p className="ok-field-error">{errors.oldPrice}</p>}
+
       <div className="ok-wiz-condition">
         <p className="ok-wiz-subtitle">Состояние</p>
         <SegmentedControl
@@ -1077,6 +1184,25 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
                   {/* Категория — произвольная глубина, без жёстких 3 уровней */}
                   {currentKind === 'category' && (
                     <>
+                      {aiCategory && categoryChain.length === 0 && (
+                        <div className="ok-wiz-ai-hint">
+                          <Sparkles size={18} className="ok-wiz-ai-hint-icon" />
+                          <div className="ok-wiz-ai-hint-text">
+                            <strong>
+                              ИИ рекомендует: {aiCategory.path.map((p) => p.name).join(' → ')}
+                            </strong>
+                            {aiCategory.reason && <small>{aiCategory.reason}</small>}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ height: 34, padding: '0 14px', fontSize: 12 }}
+                            onClick={applyAiCategory}
+                          >
+                            Выбрать
+                          </button>
+                        </div>
+                      )}
                       <div className="ok-wiz-cat-grid">
                         {topCategories.map((c) => {
                           const Icon = categoryIcon(c.icon);
@@ -1200,6 +1326,19 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
                         />
                       </label>
                       {errors.description && <p className="ok-field-error">{errors.description}</p>}
+                      <button
+                        type="button"
+                        className="btn btn-tonal"
+                        onClick={() => void generateWithAi()}
+                        disabled={aiTextBusy}
+                        style={{ marginTop: 14 }}
+                      >
+                        <Sparkles size={16} />
+                        {aiTextBusy ? 'ИИ пишет…' : 'Сгенерировать текст с ИИ'}
+                      </button>
+                      <p className="ok-muted" style={{ fontSize: 12, marginTop: 6 }}>
+                        ИИ улучшит название и описание по вашим словам. Проверьте результат перед публикацией.
+                      </p>
                     </>
                   )}
 

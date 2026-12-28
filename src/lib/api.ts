@@ -5,15 +5,23 @@ import { Category, CategoryFilter, Listing, Profile, SiteSettings, Promotion, Co
 
 const TOKEN_KEY = 'board_token';
 
-/** Read the current auth token (used across api + auth). */
+/**
+ * @deprecated JWT больше не хранится в localStorage: токен в JS-доступном
+ * хранилище крадётся при любой XSS. Сессия живёт в httpOnly cookie, которую
+ * выставляет сервер. Функции сохранены для совместимости всех вызовов:
+ * legacy-значение удаляется, новый токен не записывается.
+ */
 export function getToken(): string | null {
-  return typeof localStorage !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
+  if (typeof localStorage !== 'undefined') {
+    try { localStorage.removeItem(TOKEN_KEY); } catch { /* хранилище недоступно */ }
+  }
+  return null;
 }
 
 export function setToken(token: string | null): void {
+  void token; // сохранение JWT отключено намеренно (XSS-риск), см. комментарий выше
   if (typeof localStorage === 'undefined') return;
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  try { localStorage.removeItem(TOKEN_KEY); } catch { /* хранилище недоступно */ }
 }
 
 /**
@@ -51,6 +59,17 @@ export async function uploadFile(file: File): Promise<string> {
   if (/^https?:\/\//.test(url)) return url;
   const base = getApiUrl().replace(/\/api$/, '');
   return `${base}${url.startsWith('/') ? url : `/${url}`}`;
+}
+
+/** Приватный документ (верификация): возвращает стабильный путь для БД. */
+export async function uploadPrivateFile(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const data = await apiRequest<{ path: string }>('POST', '/upload/private', {
+    body: formData,
+    token: getToken() ?? undefined,
+  });
+  return data.path;
 }
 
 // ===================== Data normalization =====================
@@ -143,6 +162,8 @@ export function normalizeListing(row: FlatListingRow): Listing {
     created_at: row.created_at,
     updated_at: row.updated_at,
     company_id: row.company_id ?? null,
+    company_slug: row.company_slug ?? null,
+    seller_role: row.user_role ?? row.seller_role ?? null,
     lat: row.lat ?? null,
     lng: row.lng ?? null,
     type: row.type ?? 'regular',
@@ -372,6 +393,8 @@ export interface FetchListingsOptions {
   categoryFilters?: Record<string, import('@/features/classification/serialize').FilterApiValue>;
   /** Только продвигаемые объявления — фильтруется на сервере, не на клиенте. */
   featured?: boolean;
+  /** Убрать VIP из обычной ленты (они показываются в VIP-карусели). */
+  excludeFeatured?: boolean;
   /** Отмена запроса (AbortController в хуках/страницах). */
   signal?: AbortSignal;
 }
@@ -401,6 +424,7 @@ export async function fetchListings(opts: FetchListingsOptions = {}): Promise<{ 
   if (opts.sellerType) params.set('sellerType', opts.sellerType);
   if (opts.verifiedOnly) params.set('verified', '1');
   if (opts.featured) params.set('featured', 'true');
+  if (opts.excludeFeatured) params.set('excludeFeatured', 'true');
   if (opts.userId) params.set('userId', opts.userId);
   if (opts.type && opts.type !== 'all') params.set('type', opts.type);
   // Параметры категории: range -> key_min/key_max, multiselect -> несколько
@@ -529,10 +553,6 @@ export async function updateListing(id: string, payload: LegacyAnyRecord): Promi
 
 export async function deleteListing(id: string): Promise<void> {
   await del(`/listings/${encodeURIComponent(id)}`, getToken() ?? undefined);
-}
-
-export async function boostListing(id: string): Promise<void> {
-  await updateListing(id, { status: 'boosted' });
 }
 
 export async function completeListing(id: string): Promise<void> {
@@ -688,6 +708,26 @@ export async function sendMessageWithAttachment(
 
 export async function markConversationRead(conversationId: string): Promise<void> {
   await patch(`/conversations/${encodeURIComponent(conversationId)}/read`, undefined, getToken() ?? undefined);
+}
+
+export async function updateMessage(
+  conversationId: string,
+  messageId: string,
+  body: string
+): Promise<Message> {
+  const data = await patch<{ message: Message }>(
+    `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+    { body },
+    getToken() ?? undefined
+  );
+  return data.message;
+}
+
+export async function deleteMessage(conversationId: string, messageId: string): Promise<void> {
+  await del(
+    `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+    getToken() ?? undefined
+  );
 }
 
 // --- Support tickets ---
@@ -1055,6 +1095,10 @@ export async function updateCompany(id: string, payload: LegacyAnyRecord): Promi
   return data.company;
 }
 
+export async function deleteCompany(id: string): Promise<void> {
+  await del(`/companies/${encodeURIComponent(id)}`, getToken() ?? undefined);
+}
+
 // ===================== Shop / storefront (migration 102) =====================
 // Новые роуты появляются вместе с миграцией 102. До тех пор все чтения
 // возвращают пустые значения и НЕ показывают toast — страницы магазина
@@ -1331,18 +1375,45 @@ export interface FetchShopsFeedParams {
   tab?: ShopsFeedTab;
   city?: string;
   categoryId?: string;
+  /** Город зрителя (localStorage.selected_city) — буст «рядом со мной». */
+  viewerCity?: string;
+  /** Смещение в ленте (сервер отдаёт next_offset вместе со страницей). */
+  offset?: number;
+  /** Размер страницы. Сервер ограничивает 1..20, по умолчанию 10. */
+  limit?: number;
 }
 
-/** GET /api/shops/feed — лента для вертикального просмотра шопсов. */
+/** Страница ленты шопсов — с флагами для бесконечной прокрутки. */
+export interface ShopsFeedPage {
+  items: ShopFeedItem[];
+  hasMore: boolean;
+  nextOffset: number;
+}
+
+/** GET /api/stories/shops/feed — лента для вертикального просмотра шопсов. */
 export async function fetchShopsFeed(
   params: FetchShopsFeedParams = {}
-): Promise<ShopFeedItem[]> {
+): Promise<ShopsFeedPage> {
   const sp = new URLSearchParams();
   sp.set('tab', params.tab ?? 'foryou');
+  sp.set('limit', String(params.limit ?? 10));
+  if (params.offset) sp.set('offset', String(params.offset));
   if (params.city) sp.set('city', params.city);
   if (params.categoryId) sp.set('category_id', params.categoryId);
-  const data = await get<{ stories: ShopFeedItem[] }>(`/stories/shops/feed?${sp.toString()}`);
-  return data.stories ?? [];
+  if (params.viewerCity) sp.set('viewer_city', params.viewerCity);
+  const data = await get<{
+    stories?: ShopFeedItem[];
+    has_more?: boolean;
+    next_offset?: number;
+  }>(`/stories/shops/feed?${sp.toString()}`);
+  const items = data.stories ?? [];
+  const offset = params.offset ?? 0;
+  return {
+    items,
+    hasMore: !!data.has_more,
+    nextOffset:
+      typeof data.next_offset === 'number' ? data.next_offset : offset + items.length,
+  };
 }
 
 /** GET /api/stories/quota — остаток бесплатных шопсов и цена. */
@@ -1363,6 +1434,16 @@ export async function subscribeCompany(companyId: string): Promise<void> {
 /** Отписаться от магазина. */
 export async function unsubscribeCompany(companyId: string): Promise<void> {
   await del(`/companies/${encodeURIComponent(companyId)}/subscribe`, getToken() ?? undefined);
+}
+
+/** Подписаться на пользователя (продавца). */
+export async function subscribeUser(userId: string): Promise<{ subscribed: boolean; subscribers_count: number }> {
+  return post(`/profiles/${encodeURIComponent(userId)}/subscribe`, {}, getToken() ?? undefined);
+}
+
+/** Отписаться от пользователя. */
+export async function unsubscribeUser(userId: string): Promise<{ subscribed: boolean; subscribers_count: number }> {
+  return del(`/profiles/${encodeURIComponent(userId)}/subscribe`, getToken() ?? undefined);
 }
 
 // ===================== Posts =====================
@@ -1452,6 +1533,8 @@ export interface AdminStats {
     story_media_url?: string | null;
   }[];
   openDisputesList: { id: string; order_id: string; reason: string; order_title: string | null }[];
+  /** Безопасные сделки включены (по умолчанию выключены — споры не показываем). */
+  safeDealsEnabled?: boolean;
 }
 
 export async function fetchAdminStats(): Promise<AdminStats> {
@@ -1790,6 +1873,7 @@ export interface ComplaintPayload {
   target_user_id?: string;
   auction_id?: string;
   conversation_id?: string;
+  story_reply_id?: string;
 }
 
 export async function createComplaint(payload: ComplaintPayload) {
@@ -1836,6 +1920,30 @@ export async function respondToReview(id: string, response: string): Promise<Rev
   return data.review;
 }
 
+export async function updateReview(
+  id: string,
+  payload: { rating?: number; title?: string; comment?: string }
+): Promise<Review> {
+  const data = await patch<{ review: Review }>(
+    `/reviews/${encodeURIComponent(id)}`,
+    payload,
+    getToken() ?? undefined
+  );
+  return data.review;
+}
+
+export async function deleteReview(id: string): Promise<void> {
+  await del(`/reviews/${encodeURIComponent(id)}`, getToken() ?? undefined);
+}
+
+export async function deleteReviewResponse(id: string): Promise<Review> {
+  const data = await del<{ review: Review }>(
+    `/reviews/${encodeURIComponent(id)}/respond`,
+    getToken() ?? undefined
+  );
+  return data.review;
+}
+
 export async function complainReview(id: string, reason: string, comment?: string): Promise<ReviewComplaint> {
   const data = await post<{ complaint: ReviewComplaint }>(
     `/reviews/${encodeURIComponent(id)}/complain`,
@@ -1872,6 +1980,7 @@ export interface CompanyInvite {
   used_at: string | null;
   created_at: string;
   user_name?: string;
+  user_email?: string | null;
 }
 
 /** POST /api/companies/:id/invites — пригласить по email, получить ссылку. */
@@ -1936,6 +2045,7 @@ export async function addCompanyMember(companyId: string, payload: {
   can_manage_orders?: boolean;
   can_manage_stories?: boolean;
   can_respond_reviews?: boolean;
+  transfer_ownership?: boolean;
 }): Promise<CompanyMember> {
   const data = await post<{ member: CompanyMember }>(
     `/companies/${encodeURIComponent(companyId)}/members`,
@@ -1977,6 +2087,8 @@ export async function createUserStory(payload: {
   duration_seconds?: number;
   cover_image?: string;
   listing_id?: string;
+  /** Город для ленты шопсов (выбранный в шапке). */
+  city?: string;
 }): Promise<UserStory> {
   const data = await post<{ story: UserStory }>('/stories/users', payload, getToken() ?? undefined);
   return data.story;
@@ -2039,13 +2151,65 @@ export async function getStoryLikes(type: 'user' | 'company', storyId: string): 
   return get(`/stories/${type}/${encodeURIComponent(storyId)}/likes`, getToken() ?? undefined);
 }
 
-export async function getStoryReplies(type: 'user' | 'company', storyId: string): Promise<{ id: string; user_id: string; message: string; created_at: string; user_name: string; avatar: string }[]> {
-  const data = await get<{ replies: LegacyAnyArray }>(`/stories/${type}/${encodeURIComponent(storyId)}/replies`);
+export interface StoryReply {
+  id: string;
+  user_id: string;
+  message: string;
+  created_at: string;
+  user_name: string;
+  avatar: string;
+  /** Корневой комментарий ветки (null — обычный комментарий). */
+  parent_id?: string | null;
+  /** Имя автора комментария, на который ответили — для подписи «в ответ …». */
+  reply_to_name?: string | null;
+  /** Комментарий оставлен от лица компании (магазина). */
+  company_id?: string | null;
+  company_name?: string | null;
+  company_slug?: string | null;
+  company_logo?: string | null;
+  /** Компания-адресат ответа (для подписи «в ответ Магазин»). */
+  reply_to_company_id?: string | null;
+}
+
+export async function getStoryReplies(type: 'user' | 'company', storyId: string): Promise<StoryReply[]> {
+  const data = await get<{ replies: StoryReply[] }>(`/stories/${type}/${encodeURIComponent(storyId)}/replies`);
   return data.replies ?? [];
 }
 
-export async function sendStoryReply(type: 'user' | 'company', storyId: string, message: string): Promise<{ reply: LegacyAny; conversation_id: string | null }> {
-  return post(`/stories/${type}/${encodeURIComponent(storyId)}/replies`, { message }, getToken() ?? undefined);
+export async function sendStoryReply(
+  type: 'user' | 'company',
+  storyId: string,
+  message: string,
+  parentId?: string | null,
+  asCompany?: boolean
+): Promise<{ reply: StoryReply; conversation_id: string | null }> {
+  return post(
+    `/stories/${type}/${encodeURIComponent(storyId)}/replies`,
+    {
+      message,
+      ...(parentId ? { parent_id: parentId } : {}),
+      ...(asCompany ? { as_company: true } : {}),
+    },
+    getToken() ?? undefined
+  );
+}
+
+export async function updateStoryReply(type: 'user' | 'company', storyId: string, replyId: string, message: string): Promise<StoryReply> {
+  const data = await patch<{ reply: StoryReply }>(
+    `/stories/${type}/${encodeURIComponent(storyId)}/replies/${encodeURIComponent(replyId)}`,
+    { message },
+    getToken() ?? undefined
+  );
+  return data.reply;
+}
+
+/** Удаляет комментарий (ответы в ветке удаляются каскадом). Возвращает число удалённых. */
+export async function deleteStoryReply(type: 'user' | 'company', storyId: string, replyId: string): Promise<{ deleted: number }> {
+  const data = await del<{ ok?: boolean; deleted?: number }>(
+    `/stories/${type}/${encodeURIComponent(storyId)}/replies/${encodeURIComponent(replyId)}`,
+    getToken() ?? undefined
+  );
+  return { deleted: typeof data?.deleted === 'number' ? data.deleted : 1 };
 }
 
 export async function getCompanyAnalytics(companyId: string, period: string = 'month'): Promise<LegacyAny> {
@@ -2198,7 +2362,7 @@ export async function startMaxLink(): Promise<{ code: string; instructions: stri
 }
 
 export async function unlinkMax(): Promise<void> {
-  await post('/max/unlink', undefined, getToken() ?? undefined);
+  await del('/max/auth/link', getToken() ?? undefined);
 }
 
 export async function getMaxNotificationSettings(): Promise<MaxSettings> {
@@ -2592,6 +2756,64 @@ export async function buyCompanyService(serviceId: string, companyId: string, li
   return post('/services/buy-company', { service_id: serviceId, company_id: companyId, listing_id: listingId, seo_slug: seoSlug }, getToken() ?? undefined);
 }
 
+// ===================== AI-помощник компании в чате =====================
+
+export interface CompanyAiBotSettings {
+  enabled: boolean;
+  name: string;
+  greeting: string;
+  instructions: string;
+  fallback: string;
+  notify_owner: boolean;
+}
+
+export interface CompanyAiBotService {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  price: number;
+  currency: string;
+  duration_days: number;
+}
+
+export interface CompanyAiBotState {
+  service: CompanyAiBotService | null;
+  active: boolean;
+  expires_at: string | null;
+  bot: CompanyAiBotSettings;
+  can_edit: boolean;
+  stats: { replies_30d: number; conversations_30d: number };
+}
+
+/** GET /api/companies/:id/ai-bot — настройки, подписка и статистика бота. */
+export async function getCompanyAiBot(companyId: string): Promise<CompanyAiBotState> {
+  return get(`/companies/${encodeURIComponent(companyId)}/ai-bot`, getToken() ?? undefined);
+}
+
+/** PATCH /api/companies/:id/ai-bot — сохранить настройки (владелец). */
+export async function saveCompanyAiBot(
+  companyId: string,
+  payload: Partial<CompanyAiBotSettings>
+): Promise<CompanyAiBotSettings> {
+  const data = await patch<{ bot: CompanyAiBotSettings }>(
+    `/companies/${encodeURIComponent(companyId)}/ai-bot`,
+    payload,
+    getToken() ?? undefined
+  );
+  return data.bot;
+}
+
+/** POST /api/companies/:id/ai-bot/test — пробный ответ GigaChat. */
+export async function testCompanyAiBot(companyId: string, message: string): Promise<string> {
+  const data = await post<{ reply: string }>(
+    `/companies/${encodeURIComponent(companyId)}/ai-bot/test`,
+    { message },
+    getToken() ?? undefined
+  );
+  return data.reply;
+}
+
 // ===================== Home page constructor =====================
 
 export interface HomeModuleSetting {
@@ -2840,6 +3062,15 @@ export async function moderateForumTopic(
   return data.topic;
 }
 
+export async function updateForumPost(id: string, body: string): Promise<ForumPost> {
+  const data = await patch<{ post: ForumPost }>(
+    `/forum/posts/${encodeURIComponent(id)}`,
+    { body },
+    getToken() ?? undefined
+  );
+  return data.post;
+}
+
 export async function deleteForumPost(id: string): Promise<void> {
   await del(`/forum/posts/${encodeURIComponent(id)}`, getToken() ?? undefined);
 }
@@ -3085,4 +3316,329 @@ export async function rejectCompanyVerification(companyId: string, reason: strin
     { reason },
     getToken() ?? undefined,
   );
+}
+
+// ===================== MAX: вход через бота =====================
+
+/** Сессия входа через MAX: токен и ссылка на бота. */
+export interface MaxAuthStart {
+  id: string;
+  token: string;
+  link: string;
+  expires_at: string;
+  ttl: number;
+}
+
+export async function initMaxAuth(platform: 'web' | 'android' = 'web'): Promise<MaxAuthStart> {
+  return post('/max/auth/init', { platform });
+}
+
+export async function getMaxAuthStatus(
+  id: string
+): Promise<{ id: string; status: string; mode: string; max_username?: string; expires_at: string }> {
+  return get(`/max/auth/status/${encodeURIComponent(id)}`);
+}
+
+/** Завершает вход через MAX (сервер выдаёт сессию OkiOk). */
+export async function completeMaxAuth(
+  id: string,
+  token: string
+): Promise<{ linked?: boolean; token?: string; user?: LegacyAnyRecord; created?: boolean }> {
+  return post('/max/auth/complete', { id, token });
+}
+
+/** Привязка MAX к текущему аккаунту OkiOk. */
+export async function initMaxAuthLink(platform: 'web' | 'android' = 'web'): Promise<MaxAuthStart> {
+  return post('/max/auth/link/init', { platform });
+}
+
+// -------------------- Подписки на поисковые запросы --------------------
+
+export interface SavedSearch {
+  id: string;
+  title: string;
+  params: { q?: string; categoryId?: string; city?: string; priceMin?: number; priceMax?: number };
+  notify: boolean;
+  created_at: string;
+  last_notified_at: string | null;
+}
+
+/** Мои сохранённые поиски. */
+export async function fetchSavedSearches(): Promise<SavedSearch[]> {
+  const data = await apiRequest<{ searches: SavedSearch[] }>('GET', '/saved-searches', {
+    notifyOnError: false,
+  });
+  return data.searches ?? [];
+}
+
+/** Сохранить поиск: { title?, params, notify? }. */
+export async function createSavedSearch(payload: {
+  title?: string;
+  params: SavedSearch['params'];
+  notify?: boolean;
+}): Promise<SavedSearch> {
+  const data = await apiRequest<{ search: SavedSearch }>('POST', '/saved-searches', {
+    body: payload,
+  });
+  return data.search;
+}
+
+/** Включить/выключить уведомления по подписке. */
+export async function updateSavedSearch(
+  id: string,
+  payload: { notify?: boolean; title?: string }
+): Promise<SavedSearch> {
+  const data = await apiRequest<{ search: SavedSearch }>(
+    'PATCH',
+    `/saved-searches/${encodeURIComponent(id)}`,
+    { body: payload }
+  );
+  return data.search;
+}
+
+/** Удалить подписку. */
+export async function deleteSavedSearch(id: string): Promise<void> {
+  await apiRequest<void>('DELETE', `/saved-searches/${encodeURIComponent(id)}`);
+}
+
+// -------------------- Удаление профиля (30 дней) --------------------
+
+/** Запросить удаление аккаунта: профиль удалится через 30 дней. */
+export async function requestProfileDeletion(): Promise<string | null> {
+  const data = await apiRequest<{ deletion_requested_at: string | null }>(
+    'POST',
+    '/profiles/me/delete-request',
+    { body: {} }
+  );
+  return data.deletion_requested_at;
+}
+
+/** Отменить запланированное удаление аккаунта. */
+export async function cancelProfileDeletion(): Promise<void> {
+  await apiRequest<void>('POST', '/profiles/me/delete-cancel', { body: {} });
+}
+
+// -------------------- Health-центр админки --------------------
+
+export interface AdminHealthData {
+  system: {
+    platform: string;
+    arch: string;
+    cpus: number;
+    load: number[];
+    uptime_os: number;
+    uptime_process: number;
+    node: string;
+    memory: { total: number; free: number; used_pct: number; rss: number };
+    disk: { total: number; free: number; used: number } | null;
+  };
+  db: {
+    size: number;
+    connections: number;
+    max_connections: number;
+    version: string;
+    top_tables: { name: string; size: number }[];
+  };
+  uploads_bytes: number;
+  recommendations: { level: 'ok' | 'info' | 'warn' | 'crit'; text: string }[];
+  generated_at: string;
+}
+
+/** Состояние системы для админ-центра. */
+export async function fetchAdminHealth(): Promise<AdminHealthData> {
+  return apiRequest<AdminHealthData>('GET', '/admin/health');
+}
+
+/** ИИ-черновик ответа оператора по обращению в поддержку. */
+export async function generateSupportAiDraft(conversationId: string): Promise<string> {
+  const data = await apiRequest<{ draft: string }>('POST', '/support/ai-draft', {
+    body: { conversation_id: conversationId },
+  });
+  return data.draft;
+}
+
+// -------------------- История изменений объявления --------------------
+
+export interface ListingChange {
+  id: number;
+  action: 'price' | 'status' | string;
+  old_value: { price?: number; status?: string } | null;
+  new_value: { price?: number; status?: string } | null;
+  created_at: string;
+}
+
+/** История изменений объявления (владелец/админ). */
+export async function fetchListingChanges(id: string): Promise<ListingChange[]> {
+  const data = await apiRequest<{ changes: ListingChange[] }>(
+    'GET',
+    `/listings/${encodeURIComponent(id)}/changes`,
+    { notifyOnError: false }
+  );
+  return data.changes ?? [];
+}
+
+// -------------------- ИИ для пользователей --------------------
+
+/** Сгенерировать/улучшить название и описание объявления. */
+export async function generateListingText(payload: {
+  title?: string;
+  description?: string;
+  categoryName?: string;
+}): Promise<{ title: string; description: string }> {
+  return apiRequest<{ title: string; description: string }>('POST', '/ai/listing-text', {
+    body: payload,
+  });
+}
+
+export interface CategorySuggestion {
+  categoryId: string;
+  path: { id: string; name: string; slug: string }[];
+  confidence: number;
+  reason: string;
+}
+
+/** Рекомендация категории (и подкатегорий) по названию/описанию. */
+export async function suggestCategory(payload: {
+  title?: string;
+  description?: string;
+}): Promise<CategorySuggestion[]> {
+  const data = await apiRequest<{ suggestions: CategorySuggestion[] }>(
+    'POST',
+    '/ai/suggest-category',
+    { body: payload, notifyOnError: false }
+  );
+  return data.suggestions ?? [];
+}
+
+// -------------------- Матрица тарифов --------------------
+
+export interface PackageMatrixFeature {
+  key: string;
+  label: string;
+  type: 'text' | 'count' | 'bool';
+}
+
+export interface PackageMatrixPackage {
+  code: string;
+  name: string;
+  price: number;
+  currency: string;
+  features: Record<string, string | number | boolean>;
+}
+
+export interface PackageMatrix {
+  packages: PackageMatrixPackage[];
+  features: PackageMatrixFeature[];
+}
+
+/** Сравнение пакетов услуг (данные из реального состава пакетов). */
+export async function fetchPackageMatrix(): Promise<PackageMatrix> {
+  return apiRequest<PackageMatrix>('GET', '/services/packages/matrix', {
+    notifyOnError: false,
+  });
+}
+
+// -------------------- Планировщик (крон-менеджер) --------------------
+
+export interface AdminCronJob {
+  id: string;
+  title: string;
+  description: string;
+  intervalMs: number | null;
+  running: boolean;
+  lastRunAt: string | null;
+  lastDurationMs: number | null;
+  lastResult: unknown;
+  lastError: string | null;
+}
+
+/** Фоновые задачи сервера и их состояние в текущей сессии. */
+export async function fetchAdminCronJobs(): Promise<AdminCronJob[]> {
+  const data = await apiRequest<{ jobs: AdminCronJob[] }>('GET', '/admin/cron');
+  return data.jobs ?? [];
+}
+
+/** Запустить фоновую задачу вручную. */
+export async function runAdminCronJob(id: string): Promise<{
+  id: string;
+  ok: boolean;
+  durationMs?: number;
+  result?: unknown;
+  error?: string;
+  skipped?: boolean;
+}> {
+  return apiRequest('POST', `/admin/cron/${encodeURIComponent(id)}/run`, { body: {} });
+}
+
+// -------------------- SEO-посадочные страницы --------------------
+
+export interface SeoLanding {
+  id: string;
+  slug: string;
+  category_id: string | null;
+  city: string;
+  filter_key: string | null;
+  filter_value: string | null;
+  h1: string;
+  title: string | null;
+  description: string | null;
+  text_body: string | null;
+  is_active: boolean;
+  views_count: number;
+  created_at: string;
+  category_name?: string | null;
+  category_slug?: string | null;
+}
+
+/** Публичные данные посадочной страницы (/l/:slug). */
+export async function fetchSeoLanding(slug: string): Promise<SeoLanding | null> {
+  try {
+    const data = await apiRequest<{ landing: SeoLanding }>(
+      'GET',
+      `/seo-landings/${encodeURIComponent(slug)}`,
+      { notifyOnError: false }
+    );
+    return data.landing;
+  } catch {
+    return null;
+  }
+}
+
+/** Учесть просмотр посадочной страницы (тихо, без ошибок в UI). */
+export async function trackSeoLandingView(slug: string): Promise<void> {
+  try {
+    await apiRequest('POST', `/seo-landings/${encodeURIComponent(slug)}/view`, {
+      body: {},
+      notifyOnError: false,
+    });
+  } catch {
+    /* счётчик не важнее страницы */
+  }
+}
+
+export async function fetchAdminSeoLandings(): Promise<SeoLanding[]> {
+  const data = await apiRequest<{ landings: SeoLanding[] }>('GET', '/seo-landings');
+  return data.landings ?? [];
+}
+
+export type SeoLandingInput = Partial<
+  Pick<SeoLanding, 'category_id' | 'city' | 'filter_key' | 'filter_value' | 'h1' | 'title' | 'description' | 'text_body' | 'is_active'>
+> & { slug?: string };
+
+export async function createAdminSeoLanding(payload: SeoLandingInput): Promise<SeoLanding> {
+  const data = await apiRequest<{ landing: SeoLanding }>('POST', '/seo-landings', { body: payload });
+  return data.landing;
+}
+
+export async function updateAdminSeoLanding(id: string, payload: SeoLandingInput): Promise<SeoLanding> {
+  const data = await apiRequest<{ landing: SeoLanding }>(
+    'PATCH',
+    `/seo-landings/${encodeURIComponent(id)}`,
+    { body: payload }
+  );
+  return data.landing;
+}
+
+export async function deleteAdminSeoLanding(id: string): Promise<void> {
+  await apiRequest<void>('DELETE', `/seo-landings/${encodeURIComponent(id)}`);
 }

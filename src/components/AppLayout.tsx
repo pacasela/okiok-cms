@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { Header } from './Header';
 import { Footer } from './Footer';
 import { BottomNav } from './BottomNav';
+import { ScrollToTop } from './ScrollToTop';
 import { TemplateSlot } from './TemplateSlot';
 import { ModuleSlot } from '@/lib/okiokModules';
 import { cn } from '@/lib/utils';
@@ -161,17 +162,35 @@ export function AppLayout({
     mountAnalytics(raw, host);
   }, [settings?.analytics_body, settings?.online_consultant_code]);
 
+  // Реальная высота нижнего меню (включая safe-area) в CSS-переменную:
+  // строка ввода в чате резервирует ровно столько, сколько занимает меню,
+  // иначе под ней оставалась лишняя полоса.
+  useEffect(() => {
+    const nav = document.querySelector<HTMLElement>('.ok-bottom-nav');
+    if (!nav) return;
+    const apply = () => {
+      const h = Math.round(nav.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--bottom-nav-real', `${h}px`);
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, []);
+
   return (
     <div
       className={cn(
         'relative bg-[var(--surface)] text-[var(--text)]',
-        flush ? 'h-screen overflow-hidden' : 'min-h-screen'
+        // 100dvh, а не 100vh: на телефоне адресная строка динамическая, и
+        // 100vh оставлял под нижним меню пустую полосу.
+        flush ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
       )}
     >
       {/* Аналитика / онлайн-консультант в body */}
       <div ref={bodyAnalyticsRef} className="hidden" aria-hidden />
 
-      <div className={cn('flex flex-col', flush ? 'h-screen' : 'min-h-screen')}>
+      <div className={cn('flex flex-col', flush ? 'h-[100dvh]' : 'min-h-screen')}>
         <Header
           settings={settings}
           categories={categories}
@@ -209,6 +228,7 @@ export function AppLayout({
       </div>
 
       {!hideBottomNav && <BottomNav />}
+      <ScrollToTop />
       {/* Глобальные всплывающие модулей (например, рекламные уведомления). */}
       <ModuleSlot name="global.popup" />
       <TemplateSlot name="body.end" />

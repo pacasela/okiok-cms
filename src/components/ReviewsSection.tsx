@@ -1,12 +1,13 @@
 
 import { getErrorMessage } from '@/lib/utils';
 import { useEffect, useState, useCallback } from 'react';
-import { Star, Flag, MessageSquare } from 'lucide-react';
+import { Star, Flag, MessageSquare, Pencil, Trash2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { toast } from '@/components/Toast';
 import { Modal } from '@/components/Modal';
 import {
   getReviews, getRatingAggregate, createReview, respondToReview, complainReview,
+  updateReview, deleteReview, deleteReviewResponse,
 } from '@/lib/api';
 import type { Review, RatingAggregate, SiteSettings, Category } from '@/lib/types';
 import { cn, formatDate } from '@/lib/utils';
@@ -27,7 +28,7 @@ export function ReviewsSection({
   /** Может ли текущий пользователь отвечать на отзывы (владелец/модератор компании). */
   canRespond?: boolean;
 }) {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const [reviews, setReviews] = useState<Review[]>([]);
   const [aggregate, setAggregate] = useState<RatingAggregate | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,6 +42,13 @@ export function ReviewsSection({
   const [complainFor, setComplainFor] = useState<Review | null>(null);
   const [complaintReason, setComplaintReason] = useState('');
   const [complaintComment, setComplaintComment] = useState('');
+  const [editFor, setEditFor] = useState<Review | null>(null);
+  const [editRating, setEditRating] = useState(5);
+  const [editTitle, setEditTitle] = useState('');
+  const [editComment, setEditComment] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deleteFor, setDeleteFor] = useState<Review | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -104,6 +112,17 @@ export function ReviewsSection({
     }
   }
 
+  async function handleDeleteResponse(review: Review) {
+    if (!window.confirm('Удалить ответ компании на этот отзыв?')) return;
+    try {
+      await deleteReviewResponse(review.id);
+      toast.success('Ответ удалён');
+      load();
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось удалить ответ'));
+    }
+  }
+
   async function submitComplaint() {
     if (!complainFor) return;
     if (!complaintReason.trim()) { toast.error('Укажите причину жалобы'); return; }
@@ -113,6 +132,47 @@ export function ReviewsSection({
       setComplainFor(null); setComplaintReason(''); setComplaintComment('');
     } catch (e) {
       toast.error(getErrorMessage(e, 'Ошибка'));
+    }
+  }
+
+  function openEdit(review: Review) {
+    setEditFor(review);
+    setEditRating(review.rating);
+    setEditTitle(review.title ?? '');
+    setEditComment(review.comment ?? '');
+  }
+
+  async function submitEdit() {
+    if (!editFor) return;
+    setSavingEdit(true);
+    try {
+      await updateReview(editFor.id, {
+        rating: editRating,
+        title: editTitle.trim(),
+        comment: editComment.trim(),
+      });
+      toast.success('Отзыв обновлён');
+      setEditFor(null);
+      load();
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось обновить отзыв'));
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteFor) return;
+    setDeleting(true);
+    try {
+      await deleteReview(deleteFor.id);
+      toast.success('Отзыв удалён');
+      setDeleteFor(null);
+      load();
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось удалить отзыв'));
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -217,6 +277,26 @@ export function ReviewsSection({
                       <Star key={s} size={14} className={cn('fill-gold-400 text-gold-400', s > r.rating && 'opacity-25')} />
                     ))}
                   </div>
+                  {user && user.id === r.reviewer_id && (
+                    <button
+                      onClick={() => openEdit(r)}
+                      className="text-cream-100/40 transition-colors hover:text-gold-400"
+                      title="Редактировать отзыв"
+                      aria-label="Редактировать отзыв"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                  )}
+                  {user && (user.id === r.reviewer_id || isAdmin) && (
+                    <button
+                      onClick={() => setDeleteFor(r)}
+                      className="text-cream-100/40 transition-colors hover:text-coral-400"
+                      title="Удалить отзыв"
+                      aria-label="Удалить отзыв"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                   {user && user.id !== r.reviewer_id && (
                     <button
                       onClick={() => setComplainFor(r)}
@@ -241,9 +321,25 @@ export function ReviewsSection({
                   {r.responded_at && (
                     <p className="mt-1 text-[10px] text-cream-100/50">{formatDate(r.responded_at)}</p>
                   )}
+                  {(canRespond || isAdmin) && (
+                    <div className="mt-2 flex gap-4 text-xs">
+                      <button
+                        onClick={() => { setResponseFor(r); setResponseText(r.response ?? ''); }}
+                        className="text-gold-400 hover:underline"
+                      >
+                        Редактировать
+                      </button>
+                      <button
+                        onClick={() => handleDeleteResponse(r)}
+                        className="text-coral-400 hover:underline"
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : canRespond && (
-                <button onClick={() => setResponseFor(r)} className="mt-2 text-xs text-gold-400 hover:underline">
+                <button onClick={() => { setResponseFor(r); setResponseText(''); }} className="mt-2 text-xs text-gold-400 hover:underline">
                   Ответить
                 </button>
               )}
@@ -253,7 +349,7 @@ export function ReviewsSection({
       )}
 
       {/* Ответ компании */}
-      <Modal open={!!responseFor} onClose={() => setResponseFor(null)} title="Ответить на отзыв" size="sm">
+      <Modal open={!!responseFor} onClose={() => setResponseFor(null)} title={responseFor?.response ? 'Редактировать ответ' : 'Ответить на отзыв'} size="sm">
         <textarea
           value={responseText}
           onChange={(e) => setResponseText(e.target.value)}
@@ -288,6 +384,56 @@ export function ReviewsSection({
         <div className="flex gap-2">
           <button onClick={() => setComplainFor(null)} className="btn-secondary flex-1">Отмена</button>
           <button onClick={submitComplaint} className="btn-primary flex-1">Отправить жалобу</button>
+        </div>
+      </Modal>
+
+      {/* Редактирование своего отзыва */}
+      <Modal open={!!editFor} onClose={() => setEditFor(null)} title="Редактировать отзыв" size="sm">
+        <label className="label">Оценка</label>
+        <select
+          value={editRating}
+          onChange={(e) => setEditRating(Number(e.target.value))}
+          className="input mb-3"
+        >
+          {[5, 4, 3, 2, 1].map((n) => (
+            <option key={n} value={n}>{n} из 5</option>
+          ))}
+        </select>
+        <label className="label">Заголовок</label>
+        <input
+          value={editTitle}
+          onChange={(e) => setEditTitle(e.target.value)}
+          maxLength={200}
+          className="input mb-3"
+          placeholder="Коротко о впечатлении"
+        />
+        <label className="label">Комментарий</label>
+        <textarea
+          value={editComment}
+          onChange={(e) => setEditComment(e.target.value)}
+          rows={4}
+          maxLength={5000}
+          className="input mb-3 resize-none"
+          placeholder="Подробности..."
+        />
+        <div className="flex gap-2">
+          <button onClick={() => setEditFor(null)} className="btn-secondary flex-1" disabled={savingEdit}>Отмена</button>
+          <button onClick={submitEdit} className="btn-primary flex-1" disabled={savingEdit}>
+            {savingEdit ? 'Сохранение…' : 'Сохранить'}
+          </button>
+        </div>
+      </Modal>
+
+      {/* Удаление отзыва */}
+      <Modal open={!!deleteFor} onClose={() => setDeleteFor(null)} title="Удалить отзыв?" size="sm">
+        <p className="mb-4 text-sm text-cream-100/80">
+          Отзыв исчезнет из публичного списка и перестанет влиять на рейтинг. Действие необратимо.
+        </p>
+        <div className="flex gap-2">
+          <button onClick={() => setDeleteFor(null)} className="btn-secondary flex-1" disabled={deleting}>Отмена</button>
+          <button onClick={confirmDelete} className="btn-primary flex-1" disabled={deleting}>
+            {deleting ? 'Удаление…' : 'Удалить'}
+          </button>
         </div>
       </Modal>
     </div>

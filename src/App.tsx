@@ -27,6 +27,7 @@ const ForgotPasswordPage = lazyRoute('ForgotPasswordPage', () => import('@/pages
 const ResetPasswordPage = lazyRoute('ResetPasswordPage', () => import('@/pages/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
 const VerifyEmailPage = lazyRoute('VerifyEmailPage', () => import('@/pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })));
 const SearchPage = lazyRoute('SearchPage', () => import('@/pages/SearchPage').then((m) => ({ default: m.SearchPage })));
+const SeoLandingPage = lazyRoute('SeoLandingPage', () => import('@/pages/SeoLandingPage').then((m) => ({ default: m.SeoLandingPage })));
 const CatalogPage = lazyRoute('CatalogPage', () => import('@/pages/CatalogPage').then((m) => ({ default: m.CatalogPage })));
 const ListingDetailPage = lazyRoute('ListingDetailPage', () => import('@/pages/ListingDetailPage').then((m) => ({ default: m.ListingDetailPage })));
 const CreateListingPage = lazyRoute('CreateListingPage', () => import('@/pages/CreateListingPage').then((m) => ({ default: m.CreateListingPage })));
@@ -36,7 +37,6 @@ const PricingPage = lazyRoute('PricingPage', () => import('@/pages/PricingPage')
 const RulesPage = lazyRoute('RulesPage', () => import('@/pages/RulesPage').then((m) => ({ default: m.RulesPage })));
 const AdminPage = lazyRoute('AdminPage', () => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 const CompanyProfilePage = lazyRoute('CompanyProfilePage', () => import('@/pages/CompanyProfilePage').then((m) => ({ default: m.CompanyProfilePage })));
-const CompanyEditPage = lazyRoute('CompanyEditPage', () => import('@/pages/CompanyEditPage').then((m) => ({ default: m.CompanyEditPage })));
 const MessagesPage = lazyRoute('MessagesPage', () => import('@/pages/MessagesPage').then((m) => ({ default: m.MessagesPage })));
 const ChatPage = lazyRoute('ChatPage', () => import('@/pages/ChatPage').then((m) => ({ default: m.ChatPage })));
 const WalletPage = lazyRoute('WalletPage', () => import('@/pages/WalletPage').then((m) => ({ default: m.WalletPage })));
@@ -48,8 +48,6 @@ const NotificationsPage = lazyRoute('NotificationsPage', () => import('@/pages/N
 const PaymentSuccessPage = lazyRoute('PaymentSuccessPage', () => import('@/pages/PaymentSuccessPage').then((m) => ({ default: m.PaymentSuccessPage })));
 const PaymentErrorPage = lazyRoute('PaymentErrorPage', () => import('@/pages/PaymentErrorPage').then((m) => ({ default: m.PaymentErrorPage })));
 const AutoRepliesPage = lazyRoute('AutoRepliesPage', () => import('@/pages/AutoRepliesPage').then((m) => ({ default: m.AutoRepliesPage })));
-const ForumPage = lazyRoute('ForumPage', () => import('@/pages/ForumPage').then((m) => ({ default: m.ForumPage })));
-const ForumTopicPage = lazyRoute('ForumTopicPage', () => import('@/pages/ForumTopicPage').then((m) => ({ default: m.ForumTopicPage })));
 
 function AppContent() {
   const { route } = useRouter();
@@ -106,10 +104,14 @@ function AppContent() {
   // Редирект на вход для /create — только в эффекте: navigate() во время
   // рендера нарушает правила React и дублируется в StrictMode.
   useEffect(() => {
+    // Пока идёт проверка /auth/me, user ещё null: без этой проверки
+    // авторизованного пользователя выбрасывало на форму входа при холодной
+    // загрузке защищённого URL (/create → /signin?next=/create).
+    if (authLoading) return;
     if (route.path === '/create' && !user) {
       navigate(withReturnUrl('/create'));
     }
-  }, [route.path, user]);
+  }, [route.path, user, authLoading]);
 
   const handleSearch = useCallback((query: string, city: string) => {
     const params = new URLSearchParams();
@@ -190,6 +192,9 @@ function AppContent() {
     page = <CreateListingPage settings={settings} categories={categories} editId={m.id} />;
   } else if ((m = matchRoute('/promote/:id', path))) {
     page = <PricingPage settings={settings} categories={categories} onSearch={handleSearch} promoteId={m.id} />;
+  } else if ((m = matchRoute('/l/:slug', path))) {
+    // SEO-посадочная: категория × город × фильтр со своим текстом.
+    page = <SeoLandingPage slug={m.slug} settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/contacts') {
     page = <ContactsPage settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/offer') {
@@ -263,8 +268,6 @@ function AppContent() {
     page = <PricingPage settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/rules') {
     page = <RulesPage settings={settings} categories={categories} onSearch={handleSearch} />;
-  } else if (path === '/dashboard/company') {
-    page = <CompanyEditPage settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/notifications') {
     page = <NotificationsPage settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path.startsWith('/dashboard')) {
@@ -274,22 +277,14 @@ function AppContent() {
   } else if (path === '/company/edit') {
     // Алиас: реальное редактирование — /dashboard/company. Без этого route
     // /company/:slug перехватывает "edit" и открывает несуществующую компанию.
-    page = <CompanyEditPage settings={settings} categories={categories} onSearch={handleSearch} />;
+    page = <DashboardPage settings={settings} categories={categories} route={route} onSearch={handleSearch} />;
+  } else if ((m = matchRoute('/company/:id/join/:code', path))) {
+    // Ссылка приглашения из кабинета компании: /company/<id>/join/<code>.
+    page = <CompanyJoinPage code={m.code} />;
   } else if ((m = matchRoute('/company/:slug', path))) {
     page = <CompanyProfilePage slug={m.slug} settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/catalog') {
     page = <CatalogPage settings={settings} categories={categories} onSearch={handleSearch} />;
-  } else if (path === '/forum') {
-    page = <ForumPage settings={settings} categories={categories} onSearch={handleSearch} />;
-  } else if ((m = matchRoute('/forum/topic/:id', path))) {
-    page = (
-      <ForumTopicPage
-        settings={settings}
-        categories={categories}
-        onSearch={handleSearch}
-        topicId={m.id}
-      />
-    );
   } else if (path === '/stores') {
     page = <StoresPage settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/shops') {

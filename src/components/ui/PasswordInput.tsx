@@ -11,7 +11,7 @@ interface PasswordInputProps extends Omit<React.InputHTMLAttributes<HTMLInputEle
  * Оформление — шаблонное (.input, токены темы). Кнопка имеет крупную зону
  * нажатия (min 44x44px) для удобства на мобильных.
  */
-export function PasswordInput({ leadingIcon, className = '', ...props }: PasswordInputProps) {
+export function PasswordInput({ leadingIcon, className = '', style, ...props }: PasswordInputProps) {
   const [visible, setVisible] = useState(false);
 
   return (
@@ -32,7 +32,14 @@ export function PasswordInput({ leadingIcon, className = '', ...props }: Passwor
       )}
       <input
         type={visible ? 'text' : 'password'}
-        className={`input ${leadingIcon ? 'pl-10' : ''} pr-12 ${className}`}
+        className={`input ${className}`}
+        // Отступы инлайново: CSS .input задаёт padding и перебивает
+        // Tailwind-утилиты pl-10/pr-12, из-за чего иконка наезжала на текст.
+        style={{
+          ...(leadingIcon ? { paddingLeft: 42 } : null),
+          paddingRight: 46,
+          ...style,
+        }}
         {...props}
       />
       <button

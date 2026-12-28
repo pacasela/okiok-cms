@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import pool from '../db.js';
 import { auth, optionalAuth, adminOnly, asyncHandler } from '../auth.js';
 import { uniqueSlug } from '../utils/slugify.js';
@@ -16,6 +17,11 @@ import {
 import { escapeLike, normalizeSearchTerms, parseSynonyms, expandTerm } from '../lib/search.js';
 
 const router = express.Router();
+
+// Сдвиг видимой части VIP-карусели. Когда VIP меньше лимита и возвращаются
+// все, порядок сам по себе не меняется — сдвигаем его на две карточки
+// (столько видно в приложении), чтобы после обновления страницы были другие.
+let featuredDisplayCursor = 0;
 
 // Statuses understood by the system. Values are whitelisted and parametrized —
 // never interpolated into SQL.
@@ -211,6 +217,14 @@ function buildListingsQuery(q) {
     params.push(`%${q.city}%`);
     p++;
   }
+  // VIP: ?featured=true оставляет только их (страница «Смотреть все VIP»),
+  // ?excludeFeatured=true убирает их из обычной ленты, чтобы они не
+  // дублировались с VIP-каруселью на главной.
+  if (q.featured === true || q.featured === 'true' || q.featured === '1') {
+    where.push(`l.is_featured = true AND l.featured_until > now()`);
+  } else if (q.excludeFeatured === true || q.excludeFeatured === 'true' || q.excludeFeatured === '1') {
+    where.push(`NOT (l.is_featured = true AND l.featured_until > now())`);
+  }
   if (q.search) {
     // Умный поиск: запрос разбивается на слова (AND между словами, OR между
     // синонимами), каждое слово ищется в заголовке/описании/категории, а при
@@ -360,7 +374,7 @@ function buildListingsQuery(q) {
   const offset = (page - 1) * limit;
 
   const ORDER_BY = {
-    new: 'l.created_at DESC, l.id DESC',
+    new: `(l.promoted_until IS NOT NULL AND l.promoted_until > now()) DESC, l.created_at DESC, l.id DESC`,
     popular: 'l.views_count DESC, l.created_at DESC, l.id DESC',
     price_asc: 'l.price ASC, l.id DESC',
     price_desc: 'l.price DESC, l.id DESC',
@@ -401,7 +415,7 @@ function buildListingsQuery(q) {
 // Shared SELECT projection with related data.
 const LISTING_SELECT = `
   SELECT
-    l.id, l.title, l.slug, l.description, l.price, l.currency,
+    l.id, l.title, l.slug, l.description, l.price, l.old_price, l.currency,
     l.city, l.district, l.images, l.status, l.phone, l.hide_phone,
     l.views_count, l.condition,
     -- Эффективные флаги: просроченная услуга не должна давать бейдж даже если
@@ -445,7 +459,11 @@ function maskListingPhones(rows, viewerId = null, isAdmin = false) {
     if (!r.hide_phone) continue;
     if (isAdmin) continue;
     if (viewerId && r.user_id === viewerId) continue;
+    // Скрываем ОБА телефона: и профильный, и контактный из объявления.
+    // Раньше сервер полагался на UI, и телефон уходил любому, кто сделал
+    // прямой запрос к API.
     r.user_phone = null;
+    r.phone = null;
   }
   return rows;
 }
@@ -522,15 +540,63 @@ function cachedListings(key, query, params = []) {
   });
 }
 
-// GET /api/listings/featured — only regular listings; auctions are isolated.
+// GET /api/listings/featured — VIP-карусель с честной ротацией.
+// Кэш намеренно не используется: каждый заход сдвигает очередь, иначе при
+// большом числе VIP показывались бы одни и те же объявления.
 router.get(
   '/featured',
-  cachedListings(
-    'listings:featured',
-    `${LISTING_SELECT} WHERE l.type = 'regular' AND l.is_shop_product = false
-     AND l.is_featured = true AND l.featured_until > now()
-     AND l.status IN ('active','boosted') ORDER BY l.created_at DESC LIMIT 12`
-  )
+  asyncHandler(async (req, res) => {
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 12));
+    const client = await pool.connect();
+    let rows = [];
+    try {
+      await client.query('BEGIN');
+      // NULLS FIRST: новые VIP и те, кого давно не показывали, идут первыми.
+      // FOR UPDATE + SKIP LOCKED не даёт двум параллельным запросам выдать
+      // одно и то же объявление дважды.
+      ({ rows } = await client.query(
+        `${LISTING_SELECT}
+          WHERE l.type = 'regular' AND l.is_shop_product = false
+            AND l.is_featured = true AND l.featured_until > now()
+            AND l.status IN ('active','boosted')
+          -- Взвешенная честная очередь: первым идёт минимальный «долг».
+          -- Новые VIP получают меньший прирост долга, поэтому показываются
+          -- чаще, но долг растёт у всех и старые тоже дождутся показа.
+          ORDER BY l.featured_rotation_score ASC, l.created_at DESC
+          LIMIT $1
+          FOR UPDATE OF l SKIP LOCKED`,
+        [limit]
+      ));
+      if (rows.length) {
+        await client.query(
+          `UPDATE listings l
+              SET featured_rotation_score = l.featured_rotation_score
+                    + 1.0 / CASE
+                        WHEN now() - l.created_at <= interval '7 days' THEN 2.0
+                        WHEN now() - l.created_at <= interval '30 days' THEN 1.5
+                        ELSE 1.0
+                      END,
+                  featured_last_shown_at = now()
+            WHERE l.id = ANY($1::uuid[])`,
+          [rows.map((r) => r.id)]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (e) {
+      try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+      throw e;
+    } finally {
+      client.release();
+    }
+    if (rows.length > 1) {
+      const shift = featuredDisplayCursor % rows.length;
+      featuredDisplayCursor = (featuredDisplayCursor + 2) % rows.length;
+      rows = [...rows.slice(shift), ...rows.slice(0, shift)];
+    }
+    maskListingPhones(rows, null, false);
+    await attachListingFilters(rows);
+    res.json({ listings: rows });
+  })
 );
 
 // GET /api/listings/popular — only regular listings.
@@ -635,6 +701,32 @@ router.get('/:slug/similar', async (req, res) => {
 
 // GET /api/listings/:slug — public statuses only, unless the visitor is the
 // owner or an admin (pending/draft/blocked stay hidden from everyone else).
+// GET /api/listings/:id/changes (auth) — история изменений объявления.
+// Доступна владельцу (и модератору компании) либо администратору.
+router.get(
+  '/:id/changes',
+  auth,
+  asyncHandler(async (req, res) => {
+    if (!isUuid(String(req.params.id))) return res.status(400).json({ error: 'Некорректный id' });
+    const { listing, allowed } = await canModifyListing(
+      req.params.id,
+      req.user.id,
+      req.user.role === 'admin'
+    );
+    if (!listing) return res.status(404).json({ error: 'Объявление не найдено' });
+    if (!allowed) return res.status(403).json({ error: 'Нет прав' });
+    const { rows } = await pool.query(
+      `SELECT id, action, old_value, new_value, created_at
+         FROM listing_changes
+        WHERE listing_id = $1
+        ORDER BY created_at DESC
+        LIMIT 50`,
+      [req.params.id]
+    );
+    res.json({ changes: rows });
+  })
+);
+
 router.get(
   '/:slug',
   optionalAuth,
@@ -888,8 +980,8 @@ router.post(
         `INSERT INTO listings
           (title, slug, description, price, currency, category_id, city, district,
            images, status, user_id, phone, hide_phone, condition, company_id, type, video_url,
-           allow_trade, is_shop_product, lat, lng, scenario_key, scenario_version)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+           allow_trade, is_shop_product, lat, lng, scenario_key, scenario_version, old_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
          RETURNING *`,
         [
           b.title,
@@ -924,6 +1016,9 @@ router.post(
           b.scenario_key || null,
           b.scenario_version != null && Number.isFinite(Number(b.scenario_version))
             ? Number(b.scenario_version) : null,
+          // Старая цена имеет смысл только если она больше текущей.
+          b.old_price != null && b.old_price !== '' && Number.isFinite(Number(b.old_price)) && Number(b.old_price) > price
+            ? Number(b.old_price) : null,
         ]
       ));
 
@@ -967,9 +1062,9 @@ router.post(
     if (['pending', 'draft'].includes(status)) {
       sendAdminNotifications({
         type: 'moderation_needed',
-        title: 'Новое объявление на модерации',
-        message: `«${b.title}» ожидает проверки`,
-        link: '/admin?tab=listings',
+        title: isShopProduct ? 'Новый товар шопса на модерации' : 'Новое объявление на модерации',
+        message: isShopProduct ? `«${b.title}» ожидает проверки (шопс)` : `«${b.title}» ожидает проверки`,
+        link: '/admin/ads',
       }).catch((e) => console.error('[listings] admin notification:', e.message));
     }
     await attachListingFilters(rows);
@@ -990,12 +1085,10 @@ async function canModifyListing(listingId, userId, isAdmin) {
   const listing = rows[0];
   if (isAdmin) return { listing, allowed: true };
 
-  // Operator also has moderation rights
-  const { rows: opCheck } = await pool.query(
-    'SELECT role FROM profiles WHERE id = $1 AND role IN ($2, $3)',
-    [userId, 'admin', 'operator']
-  );
-  if (opCheck.length > 0) return { listing, allowed: true };
+  // Операторы сюда больше не допускаются: у них есть отдельные
+  // moderation-маршруты с проверкой прав (listings.moderate/delete).
+  // Раньше любой operator мог полностью переписать или удалить чужое
+  // объявление через этот роут.
 
   // Прямой владелец объявления.
   if (listing.user_id === userId) return { listing, allowed: true };
@@ -1051,15 +1144,18 @@ router.patch(
     // в обход модерации»: если статус не запрошен явно, то правка контента
     // отправляет объявление обратно на проверку (pending), а черновик остаётся
     // черновиком. Админ/оператор статус не трогают.
-    const isContentEdit = ['title', 'description', 'images', 'category_id', 'price', 'filters', 'video_url']
+    const isContentEdit = ['title', 'description', 'images', 'category_id', 'price', 'old_price', 'filters', 'video_url']
       .some((k) => b[k] !== undefined);
     if (
       b.status === undefined &&
       isContentEdit &&
       req.user.role !== 'admin' &&
       req.user.role !== 'operator' &&
-      (newStatus === 'blocked' || newStatus === 'rejected')
+      ['active', 'boosted', 'blocked', 'rejected'].includes(newStatus)
     ) {
+      // Опубликованное объявление после правки контента снова проходит
+      // проверку: иначе можно было опубликовать безобидный текст, дождаться
+      // active и заменить его на что угодно в обход модерации.
       newStatus = 'pending';
     }
 
@@ -1105,6 +1201,16 @@ router.patch(
     if (!Number.isFinite(nextPrice) || nextPrice < 0) {
       return res.status(400).json({ error: 'Некорректная цена' });
     }
+    // Старая цена: необязательна, хранится только если больше текущей.
+    let nextOldPrice = b.old_price === undefined ? listing.old_price : b.old_price;
+    if (nextOldPrice === '' || nextOldPrice === null) nextOldPrice = null;
+    else {
+      nextOldPrice = Number(nextOldPrice);
+      if (!Number.isFinite(nextOldPrice) || nextOldPrice < 0) {
+        return res.status(400).json({ error: 'Некорректная старая цена' });
+      }
+      if (nextOldPrice <= nextPrice) nextOldPrice = null;
+    }
     // Товар магазина остаётся товаром магазина: переводить его в общий каталог
     // через правку может только админ. Иначе модератор компании «вытащил» бы
     // товар из ленты шопсов в поиск.
@@ -1120,6 +1226,7 @@ router.patch(
       title: b.title ?? listing.title,
       description: b.description ?? listing.description,
       price: nextPrice,
+      old_price: nextOldPrice,
       currency: b.currency ?? listing.currency,
       category_id: nextCategoryId,
       city: b.city ?? listing.city,
@@ -1154,14 +1261,15 @@ router.patch(
            title=$1, description=$2, price=$3, currency=$4, category_id=$5,
            city=$6, district=$7, images=$8, status=$9, phone=$10, hide_phone=$11,
            condition=$12, company_id=$13, type=$14, video_url=$15, allow_trade=$16,
-           is_shop_product=$17, scenario_key=$19, scenario_version=$20
+           is_shop_product=$17, scenario_key=$19, scenario_version=$20,
+           old_price=$21
          WHERE id=$18 RETURNING *`,
         [
           fields.title, fields.description, fields.price, fields.currency, fields.category_id,
           fields.city, fields.district, fields.images, fields.status, fields.phone,
           fields.hide_phone, fields.condition, fields.company_id, fields.type, fields.video_url,
           fields.allow_trade, fields.is_shop_product, req.params.id,
-          fields.scenario_key, fields.scenario_version,
+          fields.scenario_key, fields.scenario_version, fields.old_price,
         ]
       ));
       // Пришли filters — перезаписываем значения для категории объявления.
@@ -1187,6 +1295,37 @@ router.patch(
     }
 
     await attachListingFilters(rows);
+    // История изменений: цена и статус (видна владельцу/админу).
+    // Пишется после коммита и не влияет на ответ, если журнал недоступен.
+    const updated = rows[0];
+    if (Number(listing.price) !== Number(updated.price)) {
+      pool.query(
+        `INSERT INTO listing_changes (listing_id, actor_id, action, old_value, new_value)
+         VALUES ($1, $2, 'price', $3, $4)`,
+        [updated.id, req.user.id, JSON.stringify({ price: listing.price }), JSON.stringify({ price: updated.price })]
+      ).catch(() => {});
+    }
+    if (listing.status !== updated.status) {
+      pool.query(
+        `INSERT INTO listing_changes (listing_id, actor_id, action, old_value, new_value)
+         VALUES ($1, $2, 'status', $3, $4)`,
+        [updated.id, req.user.id, JSON.stringify({ status: listing.status }), JSON.stringify({ status: updated.status })]
+      ).catch(() => {});
+    }
+    // Владелец отправил объявление/товар на модерацию (pending) — уведомляем админов.
+    if (
+      newStatus === 'pending' &&
+      listing.status !== 'pending' &&
+      req.user.role !== 'admin' &&
+      req.user.role !== 'operator'
+    ) {
+      sendAdminNotifications({
+        type: 'moderation_needed',
+        title: nextShopFlag ? 'Товар шопса на модерации' : 'Объявление на модерации',
+        message: `«${fields.title}» ожидает проверки`,
+        link: '/admin/ads',
+      }).catch((e) => console.error('[listings] admin notification (patch):', e.message));
+    }
     res.json({ listing: rows[0] });
   })
 );
@@ -1247,23 +1386,38 @@ router.delete(
   })
 );
 
-// POST /api/listings/:id/views — increment views
-// Дедупликация просмотров: один и тот же посетитель (по IP) учитывается
-// только один раз на объявление. Это не даёт накручивать views_count и
-// искажать сортировку "popular" и статистику.
+// POST /api/listings/:id/views — честный уникальный просмотр.
+// Уникальность: авторизованный посетитель — по profile_id, гость — по хэшу IP;
+// один и тот же посетитель учитывается не чаще раза в день на объявление.
+// Владелец объявления свои просмотры не накручивает.
 router.post(
   '/:id/views',
+  optionalAuth,
   asyncHandler(async (req, res) => {
     if (!isUuid(String(req.params.id))) return res.status(404).json({ error: 'Объявление не найдено' });
+    const { rows: found } = await pool.query('SELECT user_id, views_count FROM listings WHERE id = $1', [
+      req.params.id,
+    ]);
+    if (!found.length) return res.status(404).json({ error: 'Объявление не найдено' });
+    if (req.user && req.user.id === found[0].user_id) {
+      return res.json({ views_count: found[0].views_count ?? 0 });
+    }
+
     const viewerIp = req.ip || req.socket.remoteAddress || null;
+    const viewerKey = req.user
+      ? `u:${req.user.id}`
+      : viewerIp
+        ? `ip:${createHash('sha1').update(String(viewerIp)).digest('hex')}`
+        : null;
     let isNew = false;
-    if (viewerIp) {
+    if (viewerKey) {
       const inserted = await pool.query(
-        `INSERT INTO listing_views (listing_id, viewer_ip)
-         VALUES ($1, $2::inet)
-         ON CONFLICT DO NOTHING
+        `INSERT INTO listing_views (listing_id, viewer_id, viewer_ip, viewer_key, viewed_on)
+         SELECT $1::uuid, $2, $3::inet, $4, CURRENT_DATE
+          WHERE EXISTS (SELECT 1 FROM listings WHERE id = $1::uuid)
+         ON CONFLICT (listing_id, viewer_key, viewed_on) DO NOTHING
          RETURNING id`,
-        [req.params.id, viewerIp]
+        [req.params.id, req.user?.id ?? null, viewerIp, viewerKey]
       );
       isNew = inserted.rows.length > 0;
     }

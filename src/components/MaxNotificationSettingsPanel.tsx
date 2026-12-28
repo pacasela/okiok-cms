@@ -1,8 +1,18 @@
 import type { LegacyAnyArray } from '@/lib/legacyTypes';
 import { useEffect, useState } from 'react';
-import { Link2, Unlink, Check, Copy, MessageCircle } from 'lucide-react';
+import QRCode from 'qrcode';
+import { Link2, Unlink, Check, MessageCircle } from 'lucide-react';
 import { toast } from '@/components/Toast';
-import { getMaxLinkStatus, startMaxLink, unlinkMax, getMaxNotificationSettings, saveMaxNotificationSettings } from '@/lib/api';
+import {
+  getMaxLinkStatus,
+  initMaxAuthLink,
+  getMaxAuthStatus,
+  completeMaxAuth,
+  unlinkMax,
+  getMaxNotificationSettings,
+  saveMaxNotificationSettings,
+  type MaxAuthStart,
+} from '@/lib/api';
 import { cn, getErrorMessage } from '@/lib/utils';
 
 export function MaxNotificationSettingsPanel() {
@@ -10,7 +20,9 @@ export function MaxNotificationSettingsPanel() {
   const [accounts, setAccounts] = useState<LegacyAnyArray>([]);
   const [settings, setSettings] = useState<{ max_enabled: boolean; categories: Record<string, boolean> }>({ max_enabled: false, categories: {} });
   const [loading, setLoading] = useState(true);
-  const [linkInfo, setLinkInfo] = useState<{ code: string; instructions: string } | null>(null);
+  const [linkSession, setLinkSession] = useState<MaxAuthStart | null>(null);
+  const [linkQr, setLinkQr] = useState('');
+  const [linking, setLinking] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
@@ -26,10 +38,41 @@ export function MaxNotificationSettingsPanel() {
 
   useEffect(() => { load(); }, []);
 
+  // Опрос подтверждения привязки в боте MAX.
+  useEffect(() => {
+    if (!linkSession || !linking) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await getMaxAuthStatus(linkSession.id);
+        if (st.status === 'confirmed') {
+          await completeMaxAuth(linkSession.id, linkSession.token);
+          setLinking(false);
+          setLinkSession(null);
+          setLinkQr('');
+          toast.success('MAX привязан к аккаунту');
+          load();
+        } else if (st.status === 'expired') {
+          setLinking(false);
+          setLinkSession(null);
+          setLinkQr('');
+          toast.error('Ссылка истекла. Попробуйте ещё раз.');
+        }
+      } catch { /* сетевые ошибки не прерывают опрос */ }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [linkSession, linking]);
+
   async function handleLink() {
     try {
-      const info = await startMaxLink();
-      setLinkInfo(info);
+      const session = await initMaxAuthLink('web');
+      setLinkSession(session);
+      setLinking(true);
+      try {
+        setLinkQr(await QRCode.toDataURL(session.link, { margin: 1, width: 180 }));
+      } catch {
+        setLinkQr('');
+      }
+      window.open(session.link, '_blank');
     } catch (e) {
       toast.error(getErrorMessage(e, 'Ошибка'));
     }
@@ -40,19 +83,11 @@ export function MaxNotificationSettingsPanel() {
       await unlinkMax();
       setLinked(false);
       setAccounts([]);
-      setLinkInfo(null);
+      setLinkSession(null);
       toast.success('MAX отвязан');
     } catch (e) {
       toast.error(getErrorMessage(e, 'Ошибка'));
     }
-  }
-
-  async function copyCode() {
-    if (!linkInfo) return;
-    try {
-      await navigator.clipboard.writeText(linkInfo.code);
-      toast.success('Код скопирован');
-    } catch { /* ignore */ }
   }
 
   async function save() {
@@ -95,36 +130,47 @@ export function MaxNotificationSettingsPanel() {
               <Unlink size={16} /> Отвязать
             </button>
           </div>
-        ) : (
-          <div>
-            {linkInfo ? (
-              <div>
-                <p className="mb-2 text-sm text-cream-100/80">Найдите нашего бота в MAX и отправьте код:</p>
-                <div className="mb-2 flex items-center gap-2 rounded-lg bg-ink-900 p-3">
-                  <code className="flex-1 break-all font-mono text-sm text-blue-400">{linkInfo.code}</code>
-                  <button onClick={copyCode} className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-cream-100/70 hover:text-blue-400">
-                    <Copy size={14} />
-                  </button>
-                </div>
-                <p className="whitespace-pre-wrap text-xs text-cream-100/60">{linkInfo.instructions}</p>
-                <button onClick={() => setLinkInfo(null)} className="btn-secondary mt-3">Скрыть</button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-cream-100/70">
-                    <MessageCircle size={18} />
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium text-cream-100/80">MAX не подключён</p>
-                    <p className="text-xs text-cream-100/50">Привяжите аккаунт, чтобы получать уведомления</p>
-                  </div>
-                </div>
-                <button onClick={handleLink} className="btn-primary shrink-0">
-                  <Link2 size={16} /> Привязать
-                </button>
-              </div>
+        ) : linkSession ? (
+          <div className="text-center">
+            {linkQr && (
+              <img
+                src={linkQr}
+                alt="QR-код для привязки MAX"
+                width={180}
+                height={180}
+                className="mx-auto mb-3 rounded-lg bg-white"
+              />
             )}
+            <p className="mb-2 text-sm text-cream-100/80">Откройте бота в MAX и нажмите «Старт»:</p>
+            <a href={linkSession.link} target="_blank" rel="noreferrer" className="break-all text-xs text-blue-400">
+              {linkSession.link}
+            </a>
+            <p className="mt-2 text-xs text-cream-100/60">Ожидаем подтверждение…</p>
+            <button
+              onClick={() => {
+                setLinking(false);
+                setLinkSession(null);
+                setLinkQr('');
+              }}
+              className="btn-secondary mt-3"
+            >
+              Отмена
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-cream-100/70">
+                <MessageCircle size={18} />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-cream-100/80">MAX не подключён</p>
+                <p className="text-xs text-cream-100/50">Привяжите аккаунт, чтобы получать уведомления</p>
+              </div>
+            </div>
+            <button onClick={handleLink} className="btn-primary shrink-0">
+              <Link2 size={16} /> Привязать
+            </button>
           </div>
         )}
       </div>

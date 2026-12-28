@@ -32,9 +32,16 @@ export function ShopsPage({ settings, startStoryId, onBack }: ShopsPageProps) {
       items={shops.items}
       activeTab={shops.tab}
       onTabChange={shops.setTab}
-      onUpdate={shops.setItems}
+      onUpdate={shops.updateItems}
       startId={shops.openId}
       onBack={onBack}
+      loading={shops.loading}
+      loadingMore={shops.loadingMore}
+      hasMore={shops.hasMore}
+      error={shops.error}
+      onLoadMore={() => { void shops.loadMore(); }}
+      onReload={shops.reload}
+      ensureItem={shops.ensureItem}
       city={shops.city}
       setCity={shops.setCity}
       categoryId={shops.categoryId}

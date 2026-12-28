@@ -48,11 +48,13 @@ import {
   auth as authMiddleware, adminOnly, asyncHandler, verifyToken, signToken,
   createSession, sessionIsValid,
 } from '../auth.js';
+import { requireEmailVerification } from './auth.js';
 import { isUuid } from '../errors.js';
 // H-03: бизнес-правила оплаты и срока жизни шопса живут в основных модулях —
 // compat-слой не должен их дублировать.
 import { chargeForStory } from '../balance.js';
-import { USER_SHOP_TTL_MS } from './stories.js';
+import { USER_SHOP_TTL_MS, validateStoryMedia } from './stories.js';
+import { isSafeDealsEnabled } from '../safeDealsEnabled.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -96,13 +98,26 @@ function ensureLogFile() {
 }
 
 function logLine(kind, obj) {
-  const entry = { ts: new Date().toISOString(), kind, ...obj };
+  const full = { ts: new Date().toISOString(), kind, ...obj };
+  // В production в памяти и на диске оставляем только безопасные метаданные.
+  const entry = LOG_VERBOSE
+    ? full
+    : Object.fromEntries([
+        ['ts', full.ts],
+        ['kind', kind],
+        ...SAFE_LOG_KEYS.filter((k) => full[k] !== undefined).map((k) => [k, full[k]]),
+      ]);
   ring.push(entry);
   if (ring.length > RING_MAX) ring.splice(0, ring.length - RING_MAX);
   const line = JSON.stringify(entry);
   console.log(`[uniboard] ${line}`);
   const file = ensureLogFile();
   if (file) {
+    try {
+      // Ротация по размеру на каждой записи: иначе один день с большим
+      // трафиком заполняет диск целиком.
+      if (fs.statSync(file).size > LOG_MAX_BYTES) fs.renameSync(file, `${file}.1`);
+    } catch { /* файла ещё нет */ }
     try {
       fs.appendFileSync(file, line + '\n');
     } catch { /* best effort */ }
@@ -118,9 +133,19 @@ function maskPhones(value) {
 
 // Recursive, depth-bounded redaction for every logged structure. Sensitive keys
 // are masked wholesale; all strings additionally lose phone numbers.
+// В production логируем только метаданные запроса: тела и ответы содержат
+// email, коды подтверждения и сообщения пользователей и не должны попадать
+// ни в файл, ни в journald. Полный лог включается явно для отладки.
+const LOG_VERBOSE = process.env.NODE_ENV !== 'production' || process.env.UNIBOARD_LOG_VERBOSE === '1';
+const LOG_STRING_MAX = 300;
+const SAFE_LOG_KEYS = ['method', 'path', 'status', 'ms', 'note', 'event'];
+
 function safeForLog(value, depth = 0) {
   if (value == null) return value;
-  if (typeof value === 'string') return maskPhones(value);
+  if (typeof value === 'string') {
+    const masked = maskPhones(value);
+    return masked.length > LOG_STRING_MAX ? `${masked.slice(0, LOG_STRING_MAX)}…` : masked;
+  }
   if (typeof value !== 'object') return value;
   if (depth > 6) return '[truncated]';
   if (Array.isArray(value)) return value.slice(0, 50).map((v) => safeForLog(v, depth + 1));
@@ -207,7 +232,10 @@ function tokenFromRequest(req) {
   if (typeof h['x-token'] === 'string' && h['x-token'].trim()) return h['x-token'].trim();
   const authz = h.authorization || '';
   if (/^Bearer\s+/i.test(authz)) return authz.replace(/^Bearer\s+/i, '').trim();
-  if (typeof req.query?.token === 'string' && req.query.token.trim()) return req.query.token.trim();
+  // ?token= попадает в логи nginx/историю/Referer — только для локальной отладки.
+  if (process.env.NODE_ENV !== 'production' && typeof req.query?.token === 'string' && req.query.token.trim()) {
+    return req.query.token.trim();
+  }
   if (typeof req.body?.token === 'string' && req.body.token.trim()) return req.body.token.trim();
   if (req.cookies?.token) return req.cookies.token;
   return null;
@@ -458,7 +486,8 @@ function serializeListing(l) {
     favorite: !!l.is_favorite,
     user_id: l.user_id,
     author_id: l.user_id,
-    phone: l.phone || '',
+    // hide_phone соблюдается и в compat-слое: телефон не отдаём вовсе.
+    phone: l.hide_phone ? '' : (l.phone || ''),
     hide_phone: !!l.hide_phone,
     created_at: l.created_at || null,
     date: l.created_at || null,
@@ -858,6 +887,14 @@ async function handleAuthToken(req, res) {
   const good = await bcrypt.compare(String(password), user.password_hash);
   if (!good) return fail(res, 'Неверный логин или пароль', { code: 401 });
   if (user.is_blocked) return fail(res, 'Аккаунт заблокирован', { code: 403 });
+  // Та же политика, что в /api/auth/login: неподтверждённый email не
+  // получает сессию. Иначе compat-слой обходил настройку сайта.
+  if ((await requireEmailVerification()) && !user.email_verified) {
+    return fail(res, 'Подтвердите email, чтобы войти', {
+      code: 403,
+      extra: { requiresVerification: true, email: user.email },
+    });
+  }
   return issueAuth(res, user);
 }
 router.post('/auth/token', asyncHandler(handleAuthToken));
@@ -890,6 +927,11 @@ async function handleRegistration(req, res) {
   }
   const existing = await findByLogin(email);
   if (existing) return fail(res, 'Пользователь уже существует', { code: 409 });
+  // При включённом подтверждении email compat-слой не может его подтвердить
+  // (verify/send здесь заглушка), поэтому не создаём сессию в обход политики.
+  if (await requireEmailVerification()) {
+    return fail(res, 'Подтверждение email включено. Зарегистрируйтесь на okiok.ru', { code: 403 });
+  }
   const hash = await bcrypt.hash(String(password), 10);
   const { rows } = await pool.query(
     `INSERT INTO profiles (email, phone, name, password_hash, role)
@@ -1002,6 +1044,7 @@ async function handleVerifyCode(req, res) {
   const code = String(firstOf(b, ['code', 'sms_code', 'verify_code'], '')).trim();
   const user = login ? await findByLogin(login) : (req.user || null);
   if (!user) return fail(res, 'Неверный код или код истёк', { code: 400 });
+  if (user.is_blocked) return fail(res, 'Аккаунт заблокирован', { code: 403 });
 
   if (Number(user.verification_attempts || 0) >= MAX_VERIFICATION_ATTEMPTS) {
     return tooManyVerificationAttempts(res);
@@ -1126,8 +1169,8 @@ async function searchAds(req) {
 
   const sortRaw = String(firstOf(b, ['sort', 'order', 'sort_by'], 'date')).toLowerCase();
   const ORDER_BY = {
-    date: 'l.created_at DESC, l.id DESC',
-    new: 'l.created_at DESC, l.id DESC',
+    date: '(l.promoted_until IS NOT NULL AND l.promoted_until > now()) DESC, l.created_at DESC, l.id DESC',
+    new: '(l.promoted_until IS NOT NULL AND l.promoted_until > now()) DESC, l.created_at DESC, l.id DESC',
     popular: 'l.views_count DESC, l.created_at DESC, l.id DESC',
     views: 'l.views_count DESC, l.created_at DESC, l.id DESC',
     price_asc: 'l.price ASC, l.id DESC',
@@ -1188,7 +1231,16 @@ async function handleAdsByIds(req, res) {
   if (typeof ids === 'string') ids = ids.split(',');
   ids = (Array.isArray(ids) ? ids : []).filter((x) => isUuid(String(x)));
   if (!ids.length) return okList(res, []);
-  const { rows } = await pool.query(`${LISTING_SELECT} WHERE l.id = ANY($1::uuid[])`, [ids]);
+  // Только публичные объявления (или свои/админские) и активные компании.
+  const { rows } = await pool.query(
+    `${LISTING_SELECT} WHERE l.id = ANY($1::uuid[])
+       AND (l.status IN ('active','boosted') OR l.user_id = $2 OR $3::boolean)
+       AND (l.company_id IS NULL OR EXISTS (
+         SELECT 1 FROM companies c2
+          WHERE c2.id = l.company_id AND c2.is_active = true AND c2.status = 'active'
+       ))`,
+    [ids, req.user?.id ?? null, req.user?.role === 'admin']
+  );
   await attachFavorites(rows, req.user?.id);
   const items = rows.map(serializeListing);
   return okList(res, items, { extra: { ads: items } });
@@ -1397,6 +1449,11 @@ router.post('/profile/balance/history', asyncHandler(handleBalanceHistory));
 
 async function handleProfileOrders(req, res) {
   if (!req.user) return needAuth(res);
+  // Безопасные сделки выключены → мобильный клиент получает пустой список,
+  // а не исторические заказы удалённой подсистемы.
+  if (!(await isSafeDealsEnabled())) {
+    return okList(res, [], { extra: { orders: [], safe_deals_enabled: false } });
+  }
   const { rows } = await pool.query(
     `SELECT * FROM orders WHERE buyer_id = $1 OR seller_id = $1 ORDER BY created_at DESC LIMIT 100`,
     [req.user.id]
@@ -1496,6 +1553,10 @@ router.get('/profile/fortune/add-bonus', asyncHandler(async (req, res) => {
 
 router.post('/profile/type/change', asyncHandler(async (req, res) => {
   if (!req.user) return needAuth(res);
+  // Сотрудник не может самовольно понизить себя (или подменить роль).
+  if (!['user', 'business'].includes(String(req.user.role))) {
+    return fail(res, 'Смена типа профиля недоступна для этой роли', { code: 403 });
+  }
   const b = input(req);
   const type = String(firstOf(b, ['type', 'profile_type'], 'user'));
   const role = type === 'business' ? 'business' : 'user';
@@ -1549,8 +1610,11 @@ async function handleUserCardData(req, res) {
   const { rows: stats } = await pool.query(
     `SELECT
        (SELECT count(*)::int FROM listings WHERE user_id = $1 AND status IN ('active','boosted')) AS ads_count,
-       (SELECT count(*)::int FROM reviews WHERE target_user_id = $1 AND status = 'visible') AS reviews_count`,
-    [id]
+       (SELECT count(*)::int FROM reviews WHERE target_user_id = $1 AND status = 'visible') AS reviews_count,
+       (SELECT count(*)::int FROM user_subscribers us WHERE us.creator_id = $1) AS subscribers_count,
+       EXISTS (SELECT 1 FROM user_subscribers us
+                WHERE us.creator_id = $1 AND us.subscriber_id = $2) AS subscribed`,
+    [id, req.user?.id ?? null]
   );
   const user = { ...serializeProfile(rows[0]), ...stats[0] };
   return ok(res, user, { user, card: user });
@@ -1574,6 +1638,27 @@ router.post('/user/card/ads', asyncHandler(handleUserCardAds));
 
 router.post('/user/card/subscribe', asyncHandler(async (req, res) => {
   if (!req.user) return needAuth(res);
+  const b = input(req);
+  const id = firstOf(b, ['id', 'user_id', 'card_id']);
+  if (!id || !isUuid(String(id))) return fail(res, 'Некорректный id', { code: 422 });
+  if (String(id) === req.user.id) return fail(res, 'Нельзя подписаться на себя', { code: 422 });
+  const target = await pool.query('SELECT 1 FROM profiles WHERE id = $1', [id]);
+  if (!target.rows.length) return fail(res, 'Профиль не найден', { code: 404 });
+  const { rows } = await pool.query(
+    'SELECT 1 FROM user_subscribers WHERE subscriber_id = $1 AND creator_id = $2',
+    [req.user.id, id]
+  );
+  if (rows.length) {
+    await pool.query(
+      'DELETE FROM user_subscribers WHERE subscriber_id = $1 AND creator_id = $2',
+      [req.user.id, id]
+    );
+    return ok(res, { subscribed: false });
+  }
+  await pool.query(
+    'INSERT INTO user_subscribers (subscriber_id, creator_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [req.user.id, id]
+  );
   return ok(res, { subscribed: true });
 }));
 router.post('/user/card/add-complaint', asyncHandler(async (req, res) => {
@@ -1777,11 +1862,15 @@ router.post('/chat/delete-dialogue', asyncHandler(async (req, res) => {
   const b = input(req);
   const id = firstOf(b, ['id', 'dialogue_id', 'conversation_id']);
   if (!id || !isUuid(String(id))) return fail(res, 'Некорректный id', { code: 422 });
-  const { rowCount } = await pool.query(
-    'DELETE FROM conversations WHERE id = $1 AND (buyer_id = $2 OR seller_id = $2)',
+  const { rows } = await pool.query(
+    'SELECT id, is_support FROM conversations WHERE id = $1 AND (buyer_id = $2 OR seller_id = $2)',
     [id, req.user.id]
   );
-  if (!rowCount) return fail(res, 'Диалог не найден', { code: 404 });
+  if (!rows.length) return fail(res, 'Диалог не найден', { code: 404 });
+  // Обращения в поддержку нельзя физически удалять: это уничтожает
+  // доказательства и историю для второй стороны и модераторов.
+  if (rows[0].is_support) return fail(res, 'Переписку с поддержкой удалить нельзя', { code: 403 });
+  await pool.query('DELETE FROM conversations WHERE id = $1', [id]);
   return ok(res, { deleted: true });
 }));
 router.post('/chat/delete-message', asyncHandler(async (req, res) => {
@@ -1796,7 +1885,10 @@ router.post('/chat/delete-message', asyncHandler(async (req, res) => {
 router.post('/chat/clear-dialogues', asyncHandler(async (req, res) => {
   if (!req.user) return needAuth(res);
   // H-10: ошибка БД больше не маскируется под успех.
-  const { rowCount } = await pool.query('DELETE FROM conversations WHERE buyer_id = $1 OR seller_id = $1', [req.user.id]);
+  const { rowCount } = await pool.query(
+    'DELETE FROM conversations WHERE (buyer_id = $1 OR seller_id = $1) AND is_support = false',
+    [req.user.id]
+  );
   return ok(res, { cleared: true, deleted: rowCount });
 }));
 router.post('/chat/update-dialogue', asyncHandler(async (req, res) => {
@@ -1974,6 +2066,11 @@ async function handleStoriesUpload(req, res) {
   const mediaUrl = firstOf(b, ['media_url', 'url', 'file', 'image']);
   if (!mediaUrl) return fail(res, 'media_url обязателен', { code: 422 });
   const mediaType = String(firstOf(b, ['media_type', 'type'], 'image'));
+  // Тот же контракт, что и у основного /api/stories/users: шопс — только
+  // видео. Иначе через мобильный клиент в ленту попадали бы картинки,
+  // HTML-страницы и аудио в обход проверки.
+  const mediaCheck = validateStoryMedia({ media_type: mediaType, media_url: String(mediaUrl) });
+  if (!mediaCheck.ok) return fail(res, mediaCheck.error, { code: 400 });
   const caption = String(firstOf(b, ['caption', 'text'], '')).slice(0, MAX_REVIEW_TEXT);
 
   // H-03: полностью переиспользуем бизнес-логику основного /api/stories/users:
@@ -1990,7 +2087,7 @@ async function handleStoriesUpload(req, res) {
       [
         req.user.id,
         String(mediaUrl),
-        mediaType,
+        'video',
         caption,
         new Date(Date.now() + USER_SHOP_TTL_MS),
       ]
@@ -2107,7 +2204,7 @@ async function compatCanRespondCompany(companyId, userId, isAdmin) {
         AND (c.user_id = $2 OR EXISTS (
           SELECT 1 FROM company_members cm
            WHERE cm.company_id = c.id AND cm.user_id = $2
-             AND (cm.role = 'owner' OR cm.can_respond_reviews = true)
+             AND (cm.role = 'owner' OR (cm.role = 'moderator' AND cm.can_respond_reviews = true))
         ))`,
     [companyId, userId]
   );
@@ -2337,9 +2434,16 @@ async function handleAdCard(req, res) {
   const b = input(req);
   const id = firstOf(b, ['id', 'ad_id', 'listing_id']);
   if (!id) return fail(res, 'Некорректный id', { code: 422 });
+  // Непубличные объявления (черновик, pending, blocked) видят только владелец
+  // и админ. Раньше compat-слой отдавал их всем по id или slug.
   const { rows } = await pool.query(
-    isUuid(String(id)) ? `${LISTING_SELECT} WHERE l.id = $1` : `${LISTING_SELECT} WHERE l.slug = $1`,
-    [id]
+    `${LISTING_SELECT} WHERE ${isUuid(String(id)) ? 'l.id' : 'l.slug'} = $1
+       AND (l.status IN ('active','boosted') OR l.user_id = $2 OR $3::boolean)
+       AND (l.company_id IS NULL OR EXISTS (
+         SELECT 1 FROM companies c2
+          WHERE c2.id = l.company_id AND c2.is_active = true AND c2.status = 'active'
+       ))`,
+    [id, req.user?.id ?? null, req.user?.role === 'admin']
   );
   if (!rows.length) return fail(res, 'Объявление не найдено', { code: 404 });
   await attachFavorites(rows, req.user?.id);
@@ -2347,10 +2451,12 @@ async function handleAdCard(req, res) {
   // POST /api/listings/:id/views (таблица listing_views с UNIQUE).
   const viewerIp = req.ip || req.socket?.remoteAddress || null;
   let isNewView = false;
-  if (viewerIp) {
+  const isPublic = ['active', 'boosted'].includes(String(rows[0].status));
+  if (viewerIp && isPublic) {
     const inserted = await pool.query(
       `INSERT INTO listing_views (listing_id, viewer_ip)
-       VALUES ($1, $2::inet)
+       SELECT $1::uuid, $2::inet
+        WHERE EXISTS (SELECT 1 FROM listings WHERE id = $1::uuid)
        ON CONFLICT DO NOTHING
        RETURNING id`,
       [rows[0].id, viewerIp]

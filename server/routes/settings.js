@@ -4,6 +4,7 @@ import { auth, adminOnly, asyncHandler } from '../auth.js';
 import cache, { TTL } from '../cache.js';
 import { invalidateMailCache, sendTestEmail, isSmtpConfigured } from '../mailer.js';
 import { invalidateShopDomainsEnabled } from '../shopDomainsEnabled.js';
+import { invalidateSafeDealsEnabled } from '../safeDealsEnabled.js';
 
 const router = express.Router();
 
@@ -67,6 +68,8 @@ router.patch(
       'smtp_from_name',
       'mail_enabled',
       'shop_domains_enabled',
+      // Безопасные сделки / escrow (миграция 132)
+      'safe_deals_enabled',
       // Умный поиск (миграция 107)
       'search_smart_enabled',
       'search_typo_tolerance',
@@ -118,6 +121,8 @@ router.patch(
     cache.del('search:settings');
     // Сбрасываем кэш флага поддоменов —否则 выключение не подхватится сразу.
     invalidateShopDomainsEnabled();
+    // Кэш выключателя безопасных сделок (миграция 132).
+    invalidateSafeDealsEnabled();
     // Сбрасываем кэш SMTP-настроек в mailer, если менялись почтовые ключи.
     invalidateMailCache();
     res.json({ settings: rows[0] });

@@ -4,6 +4,10 @@ import { auth, supportAgent, asyncHandler } from '../auth.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
 import { createNotification, sendStaffNotifications } from '../notifications.js';
 import { disconnectUser } from '../ws.js';
+import { clientIp, logStaffAction } from '../audit.js';
+import { requirePermission } from '../permissions.js';
+import { applyStrike } from '../strikes.js';
+import { isSafeDealsEnabled } from '../safeDealsEnabled.js';
 
 const router = express.Router();
 
@@ -16,9 +20,10 @@ async function canAccessSupport(conversationId) {
   return { conv: rows[0] ?? null };
 }
 
-// Operators may only manage tickets assigned to them. Admins may manage any.
+// Operators may only manage tickets assigned to them. Senior operators and
+// admins may manage any.
 function canManageTicket(conv, user) {
-  return user.role === 'admin' || conv.assigned_operator_id === user.id;
+  return ['admin', 'senior_operator'].includes(user.role) || conv.assigned_operator_id === user.id;
 }
 
 // All operator routes require supportAgent (admin or operator)
@@ -69,16 +74,20 @@ router.get(
       [req.params.id]
     );
 
-    // Historical safe-deal orders. New orders can no longer be created, but
-    // the table is kept so the panel can still show and settle old ones.
-    const orders = await pool.query(
-      `SELECT o.*, l.title AS listing_title, l.slug AS listing_slug
-       FROM orders o
-       LEFT JOIN listings l ON l.id = o.listing_id
-       WHERE o.buyer_id = $1 OR o.seller_id = $1
-       ORDER BY o.created_at DESC LIMIT 20`,
-      [req.params.id]
-    );
+    // Historical safe-deal orders. Hidden entirely while safe deals are off
+    // (site_settings.safe_deals_enabled = false): the subsystem is disabled,
+    // so the panel must not offer its history.
+    const safeDealsEnabled = await isSafeDealsEnabled();
+    const orders = safeDealsEnabled
+      ? await pool.query(
+          `SELECT o.*, l.title AS listing_title, l.slug AS listing_slug
+           FROM orders o
+           LEFT JOIN listings l ON l.id = o.listing_id
+           WHERE o.buyer_id = $1 OR o.seller_id = $1
+           ORDER BY o.created_at DESC LIMIT 20`,
+          [req.params.id]
+        )
+      : { rows: [] };
 
     // Recent sessions / login history.
     // The raw session token is deliberately NOT selected — operator panel must
@@ -135,6 +144,9 @@ router.get(
 router.get(
   '/disputes',
   asyncHandler(async (req, res) => {
+    if (!(await isSafeDealsEnabled())) {
+      return res.json({ disputes: [], safe_deals_enabled: false });
+    }
     const { rows } = await pool.query(
       `SELECT o.*, l.title AS listing_title, l.slug AS listing_slug,
               b.name AS buyer_name, b.email AS buyer_email,
@@ -155,7 +167,17 @@ router.get(
 // ---------------------------------------------------------------------------
 router.post(
   '/disputes/:id/resolve',
+  // Выплата/возврат денег — только с явным правом и записью в аудит.
+  requirePermission('payments.manual'),
   asyncHandler(async (req, res) => {
+    // Пока безопасные сделки выключены, никаких выплат/возвратов по ним:
+    // деньги не должны уходить с платформы даже при старом открытом споре.
+    if (!(await isSafeDealsEnabled())) {
+      return res.status(403).json({
+        error: 'Безопасные сделки отключены: выплаты и возвраты по заказам недоступны',
+        safe_deals_enabled: false,
+      });
+    }
     const body = req.body || {};
     // Мобильная панель оператора шлёт поле `action`, веб — `direction`.
     // Поддерживаем оба.
@@ -292,6 +314,21 @@ router.post(
       client.release();
     }
 
+    // Денежное решение обязательно фиксируем в журнале действий staff.
+    await logStaffAction({
+      actor: req.user,
+      action: 'dispute.resolve',
+      entityType: 'order',
+      entityId: order.id,
+      details: {
+        direction,
+        amount: direction === 'partial' ? Number(amount) : null,
+        new_status: newStatus,
+        note: note || null,
+      },
+      ip: clientIp(req),
+    });
+
     // Notify both parties
     const { createNotification } = await import('../notifications.js');
     if (order.buyer_id) {
@@ -352,7 +389,7 @@ router.post(
       type: 'support',
       title: `Тикет передан администратору: ${conv.subject || ''}`,
       message: `Оператор ${req.user.name || req.user.email} передал тикет вам на разбор.`,
-      link: `/admin?tab=support&id=${conv.id}`,
+      link: '/admin/support',
     });
 
     res.json({ conversation: rows[0], message: 'Тикет передан администратору' });
@@ -374,19 +411,27 @@ router.get(
        WHERE is_support = true AND assigned_operator_id = $1 AND ticket_status IN ('open','answered')`,
       [req.user.id]
     );
-    const disputes = await pool.query(
-      `SELECT COUNT(*)::int AS count FROM orders
-       WHERE status IN ('disputed', 'refunded')`
-    );
+    // Пока безопасные сделки выключены, их счётчики не показываем:
+    // подсистемы в продукте нет, а «Споры N» звали бы оператора в тупик.
+    const safeDealsEnabled = await isSafeDealsEnabled();
+    const zero = { rows: [{ count: 0, total: 0 }] };
+    const disputes = safeDealsEnabled
+      ? await pool.query(
+          `SELECT COUNT(*)::int AS count FROM orders
+           WHERE status IN ('disputed', 'refunded')`
+        )
+      : zero;
     const totalUsers = await pool.query(
       `SELECT COUNT(*)::int AS count FROM profiles WHERE role = 'user'`
     );
-    const totalOrders = await pool.query(
-      `SELECT COUNT(*)::int AS count FROM orders`
-    );
-    const revenue = await pool.query(
-      `SELECT COALESCE(SUM(price), 0)::numeric AS total FROM orders WHERE status = 'completed'`
-    );
+    const totalOrders = safeDealsEnabled
+      ? await pool.query(`SELECT COUNT(*)::int AS count FROM orders`)
+      : zero;
+    const revenue = safeDealsEnabled
+      ? await pool.query(
+          `SELECT COALESCE(SUM(price), 0)::numeric AS total FROM orders WHERE status = 'completed'`
+        )
+      : zero;
 
      // Recent tickets (last 30 days)
     const recentTickets = await pool.query(
@@ -402,10 +447,12 @@ router.get(
     );
 
     // Revenue this month
-    const monthRevenue = await pool.query(
-      `SELECT COALESCE(SUM(price), 0)::numeric AS total FROM orders
-       WHERE status = 'completed' AND created_at > date_trunc('month', now())`
-    );
+    const monthRevenue = safeDealsEnabled
+      ? await pool.query(
+          `SELECT COALESCE(SUM(price), 0)::numeric AS total FROM orders
+           WHERE status = 'completed' AND created_at > date_trunc('month', now())`
+        )
+      : zero;
 
     res.json({
       openTickets: openTickets.rows[0].count,
@@ -429,7 +476,7 @@ router.get(
   '/operators',
   asyncHandler(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT id, name, email FROM profiles WHERE role IN ('admin', 'operator') ORDER BY name`
+      `SELECT id, name, email FROM profiles WHERE role IN ('admin', 'operator', 'senior_operator') ORDER BY name`
     );
     res.json({ operators: rows });
   })
@@ -517,7 +564,7 @@ router.post(
     if (target.rows.length === 0) {
       return res.status(404).json({ error: 'Пользователь не найден' });
     }
-    if (['admin', 'operator'].includes(target.rows[0].role) && req.user.role !== 'admin') {
+    if (['admin', 'operator', 'senior_operator'].includes(target.rows[0].role) && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Блокировать сотрудников может только администратор' });
     }
     const { rows } = await pool.query(
@@ -561,6 +608,15 @@ router.post(
     // Revoked sessions are only checked on a new handshake: close live sockets
     // too, otherwise the user keeps receiving private data over the old one.
     disconnectUser(req.params.id);
+
+    await logStaffAction({
+      actor: req.user,
+      action: blocked ? 'user.block' : 'user.unblock',
+      entityType: 'user',
+      entityId: req.params.id,
+      details: { reason: reason || '', target_role: target.rows[0].role },
+      ip: clientIp(req),
+    });
 
     res.json({ user, message: blocked ? 'Пользователь заблокирован' : 'Пользователь разблокирован' });
   })
@@ -663,12 +719,15 @@ router.get(
                 WHEN 'message' THEN LEFT(m.body, 120)
                 WHEN 'story' THEN COALESCE(NULLIF(cs.caption, ''), NULLIF(us.caption, ''), 'Сторис')
                 WHEN 'review' THEN COALESCE(NULLIF(r.title, ''), NULLIF(LEFT(r.comment, 120), ''), 'Отзыв')
+                WHEN 'story_reply' THEN COALESCE(NULLIF(LEFT(sr.message, 120), ''), 'Комментарий')
                 WHEN 'auction' THEN al.title
                 WHEN 'conversation' THEN conv.subject
                 ELSE t.name
               END AS target_name,
               l.title AS target_listing_title,
-              LEFT(r.comment, 200) AS target_review_text
+              LEFT(r.comment, 200) AS target_review_text,
+              LEFT(sr.message, 200) AS target_reply_text,
+              sra.name AS target_reply_author
        FROM complaints c
        LEFT JOIN profiles p ON p.id = c.reporter_id
        LEFT JOIN profiles t ON t.id = c.target_user_id
@@ -678,6 +737,8 @@ router.get(
        LEFT JOIN company_stories cs ON cs.id = c.story_id
        LEFT JOIN user_stories us ON us.id = c.story_id
        LEFT JOIN reviews r ON r.id = c.review_id
+       LEFT JOIN story_replies sr ON sr.id = c.story_reply_id
+       LEFT JOIN profiles sra ON sra.id = sr.user_id
        LEFT JOIN auctions a ON a.id = c.auction_id
        LEFT JOIN listings al ON al.id = a.ad_id
        LEFT JOIN conversations conv ON conv.id = c.conversation_id
@@ -696,6 +757,7 @@ router.get(
 export const COMPLAINT_ACTIONS = [
   'dismiss', 'warn', 'ban', 'block_listing', 'block_review',
   'delete_listing', 'block_store', 'delete_message', 'hide_story', 'hide_review',
+  'delete_reply',
 ];
 
 function complaintTarget(complaint) {
@@ -709,6 +771,7 @@ function complaintTarget(complaint) {
     case 'review': return { type: 'review', id: complaint.review_id };
     case 'auction': return { type: 'auction', id: complaint.auction_id };
     case 'conversation': return { type: 'conversation', id: complaint.conversation_id };
+    case 'story_reply': return { type: 'story_reply', id: complaint.story_reply_id || complaint.target_id };
     default: return { type: complaint.target_type, id: null };
   }
 }
@@ -730,6 +793,7 @@ export async function resolveComplaintAction({ complaintId, action, moderatorCom
   const client = await pool.connect();
   let complaint, target;
   let effect = null;
+  let autoBlockedUserId = null;
   const notifications = [];
   try {
     await client.query('BEGIN');
@@ -749,7 +813,7 @@ export async function resolveComplaintAction({ complaintId, action, moderatorCom
       const t = await client.query(
         `SELECT role FROM profiles WHERE id = $1`, [complaint.target_user_id]
       );
-      if (t.rows.length && ['admin', 'operator'].includes(t.rows[0].role)) {
+      if (t.rows.length && ['admin', 'operator', 'senior_operator'].includes(t.rows[0].role)) {
         throw forbidden('Блокировать сотрудников может только администратор');
       }
     }
@@ -858,6 +922,35 @@ export async function resolveComplaintAction({ complaintId, action, moderatorCom
           link: d.rows[0].conversation_id ? `/messages/${d.rows[0].conversation_id}` : '/',
         });
       }
+    } else if (normalizedAction === 'delete_reply') {
+      const replyId = complaint.story_reply_id || target.id;
+      if (!replyId) throw badRequest('У жалобы нет комментария');
+      // Комментарий шопса удаляется физически; ответы в ветке уходят
+      // каскадом (FK parent_id ON DELETE CASCADE). Заодно считаем, сколько
+      // всего удалено, чтобы вернуть это в effect.
+      const children = await client.query(
+        `SELECT count(*)::int AS cnt FROM story_replies WHERE parent_id = $1`,
+        [replyId]
+      );
+      const d = await client.query(
+        `DELETE FROM story_replies
+          WHERE id = $1
+          RETURNING id, user_id, parent_id,
+                    COALESCE(company_story_id, user_story_id) AS story_id`,
+        [replyId]
+      );
+      if (!d.rows.length) throw notFound('Комментарий не найден');
+      effect = {
+        story_reply: { ...d.rows[0], deleted_children: children.rows[0]?.cnt ?? 0 },
+      };
+      if (d.rows[0].user_id) {
+        notifications.push({
+          userId: d.rows[0].user_id, type: 'system',
+          title: 'Комментарий удалён модератором',
+          message: comment || 'Ваш комментарий был удалён по результатам проверки жалобы.',
+          link: d.rows[0].story_id ? `/shops?story=${d.rows[0].story_id}` : '/',
+        });
+      }
     } else if (normalizedAction === 'hide_story') {
       const storyId = complaint.story_id || target.id;
       if (!storyId) throw badRequest('У жалобы нет сторис');
@@ -887,7 +980,7 @@ export async function resolveComplaintAction({ complaintId, action, moderatorCom
         );
         authorId = c.rows[0]?.user_id ?? null;
       }
-      effect = { story: { id: storyId, kind: story.kind, is_active: false } };
+      effect = { story: { id: storyId, kind: story.kind, is_active: false, user_id: authorId } };
       if (authorId) {
         notifications.push({
           userId: authorId, type: 'system',
@@ -895,6 +988,38 @@ export async function resolveComplaintAction({ complaintId, action, moderatorCom
           message: comment || 'Ваша сторис была скрыта по результатам проверки жалобы.',
           link: '/',
         });
+      }
+    }
+
+    // --- Страйки: наказание по жалобе засчитывается нарушителю. -----------
+    // Бан уже терминален и сам блокирует аккаунт; предупреждение (warn) и
+    // отклонение (dismiss) страйк не дают. При лимите страйков аккаунт
+    // блокируется автоматически вместе с объявлениями и магазинами.
+    if (!['dismiss', 'warn', 'ban'].includes(normalizedAction)) {
+      const offenderId =
+        effect?.listing?.user_id
+        || effect?.store?.user_id
+        || effect?.review?.reviewer_id
+        || effect?.message?.sender_id
+        || effect?.story?.user_id
+        || effect?.story_reply?.user_id
+        || null;
+      if (offenderId) {
+        const strike = await applyStrike(client, {
+          userId: offenderId,
+          moderatorId: user.id,
+          reason: comment || normalizedAction,
+        });
+        if (strike.blocked) {
+          autoBlockedUserId = offenderId;
+          notifications.push({
+            userId: offenderId,
+            type: 'system',
+            title: 'Аккаунт заблокирован',
+            message: `Накоплено ${strike.strikes} подтверждённые жалобы. Объявления и магазины скрыты.`,
+            link: '/',
+          });
+        }
       }
     }
 
@@ -920,6 +1045,10 @@ export async function resolveComplaintAction({ complaintId, action, moderatorCom
 
   if (normalizedAction === 'ban' && complaint.target_user_id) {
     disconnectUser(complaint.target_user_id);
+  }
+  if (autoBlockedUserId) {
+    // Сокеты держат старое состояние аккаунта — рвём их после коммита.
+    disconnectUser(autoBlockedUserId);
   }
   for (const notification of notifications) {
     try {

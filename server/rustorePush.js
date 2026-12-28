@@ -56,10 +56,18 @@ const PROJECTS = {
   prod: {
     id: process.env.RUSTORE_PUSH_PROJECT_ID || '',
     token: process.env.RUSTORE_PUSH_TOKEN || '',
+    clickAction: 'ru.okiok.mobile.OPEN',
   },
   debug: {
     id: process.env.RUSTORE_PUSH_DEBUG_PROJECT_ID || '',
     token: process.env.RUSTORE_PUSH_DEBUG_TOKEN || '',
+    clickAction: 'ru.okiok.mobile.OPEN',
+  },
+  // OkiOk Support staff app (separate package and signing key).
+  support: {
+    id: process.env.RUSTORE_PUSH_SUPPORT_PROJECT_ID || '',
+    token: process.env.RUSTORE_PUSH_SUPPORT_TOKEN || '',
+    clickAction: 'ru.okiok.okiok_support.OPEN',
   },
 };
 
@@ -68,9 +76,14 @@ const DEFAULT_PROJECT = process.env.RUSTORE_PUSH_DEBUG === '1' ? 'debug' : 'prod
 
 const MODE = process.env.RUSTORE_PUSH_MODE === 'system' ? 'system' : 'data';
 
-/** Разрешённый проект: неизвестное имя молча уводится на основной. */
+/** Разрешённый проект: неизвестное имя уводится на основной, известный но
+ *  не сконфигурированный проект возвращает null (нельзя отправлять его
+ *  токены через чужой проект и удалять их по 404). */
 function resolveProject(name) {
-  return PROJECTS[name] && PROJECTS[name].id && PROJECTS[name].token ? name : DEFAULT_PROJECT;
+  if (name && PROJECTS[name]) {
+    return PROJECTS[name].id && PROJECTS[name].token ? name : null;
+  }
+  return DEFAULT_PROJECT;
 }
 
 /**
@@ -86,8 +99,8 @@ export function knownPushProject(id) {
   return match ? match[0] : DEFAULT_PROJECT;
 }
 
-export const rustorePushConfigured = Boolean(
-  PROJECTS.prod.id && PROJECTS.prod.token
+export const rustorePushConfigured = Object.values(PROJECTS).some(
+  (project) => project.id && project.token
 );
 
 /** Каналы уведомлений на стороне клиента (push/NotificationChannels.kt). */
@@ -103,8 +116,8 @@ const CHANNEL_BY_TYPE = {
   new_company: 'promo',
 };
 
-/** Intent action, объявленный в AndroidManifest.xml главной Activity. */
-const CLICK_ACTION = 'ru.okiok.mobile.OPEN';
+/** Intent action per application, declared in its AndroidManifest.xml. */
+// (kept per project: Support has its own package and action)
 
 if (rustorePushConfigured) {
   const ready = Object.entries(PROJECTS)
@@ -127,6 +140,9 @@ function channelFor(type) {
  */
 async function sendToToken(token, title, body, data, projectName = DEFAULT_PROJECT) {
   const channelId = channelFor(data.type);
+  const resolvedName = resolveProject(projectName);
+  const clickAction =
+    (resolvedName && PROJECTS[resolvedName].clickAction) || 'ru.okiok.mobile.OPEN';
 
   if (MODE === 'data') {
     // Отправляем только data: RuStore SDK не отрисует уведомление сам,
@@ -162,7 +178,7 @@ async function sendToToken(token, title, body, data, projectName = DEFAULT_PROJE
           ttl: '604800s',
           notification: {
             channel_id: channelId,
-            click_action: CLICK_ACTION,
+            click_action: clickAction,
             // 0 — click_action используется как intent action; подтверждение
             // домена через assetlinks.json при этом не требуется.
             click_action_type: 0,
@@ -185,7 +201,9 @@ function toDataPayload(data) {
 }
 
 async function postMessage(payload, token, projectName = DEFAULT_PROJECT) {
-  const project = PROJECTS[resolveProject(projectName)];
+  const resolvedName = resolveProject(projectName);
+  if (!resolvedName) return 'skipped';
+  const project = PROJECTS[resolvedName];
   try {
     const res = await fetch(`${RUSTORE_API_BASE}/${project.id}/messages:send`, {
       method: 'POST',

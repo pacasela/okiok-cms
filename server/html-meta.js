@@ -359,23 +359,25 @@ export function applyMeta(template, meta) {
   const description = escapeHtml(meta.description || DEFAULT_DESCRIPTION);
   const canonical = escapeHtml(meta.url || SITE + '/');
 
+  // Замена через функцию: в строке-замене `$&`, `$'` и т.п. разворачиваются
+  // в части шаблона, а заголовок объявления полностью контролирует пользователь.
   let html = template
-    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`)
+    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
     .replace(
       /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="description" content="${description}" />`
+      () => `<meta name="description" content="${description}" />`
     );
 
   // Open Graph / Twitter — заменяем значения, если теги уже есть.
   html = html
-    .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:title" content="${title}" />`)
-    .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:description" content="${description}" />`)
-    .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, `<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`)
-    .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:title" content="${title}" />`)
-    .replace(/<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i, `<meta name="twitter:description" content="${description}" />`)
+    .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, () => `<meta property="og:title" content="${title}" />`)
+    .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, () => `<meta property="og:description" content="${description}" />`)
+    .replace(/<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i, () => `<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`)
+    .replace(/<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i, () => `<meta name="twitter:title" content="${title}" />`)
+    .replace(/<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i, () => `<meta name="twitter:description" content="${description}" />`)
     .replace(
       /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="robots" content="${meta.noindex ? 'noindex, nofollow' : 'index, follow'}" />`
+      () => `<meta name="robots" content="${meta.noindex ? 'noindex, nofollow' : 'index, follow'}" />`
     );
 
   const extra = [];
@@ -390,7 +392,7 @@ export function applyMeta(template, meta) {
     extra.push(`<meta property="og:type" content="${escapeHtml(meta.type || 'website')}" />`);
   }
   const setOrPush = (re, tag) => {
-    if (re.test(html)) html = html.replace(re, tag);
+    if (re.test(html)) html = html.replace(re, () => tag);
     else extra.push(tag);
   };
   setOrPush(/<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i, `<link rel="canonical" href="${canonical}" />`);

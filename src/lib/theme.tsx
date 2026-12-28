@@ -14,11 +14,13 @@ import { getThemeConstraints } from './templates';
  *
  *   light     — светлая (базовая), исторический алиас "okiok"
  *   graphite  — тёмная графитовая, исторический алиас "gold"
- *   slate     — тёмная сланцевая
+ *   slate     — тёмная сланцевая (оставлена в CSS/коде как необязательный
+ *               шаблон; по умолчанию выключена в site_templates)
  *
  * Старые значения в localStorage (`okiok` / `gold`) нормализуются, поэтому
- * пользователи с прежней темой не теряют настройку. Ключ хранения —
- * `board_theme`, как и раньше.
+ * пользователи с прежней темой не теряют настройку. Если тема выключена
+ * админом, тёмные темы откатываются к `graphite`, а не к светлой. Ключ
+ * хранения — `board_theme`, как и раньше.
  */
 export type Theme = 'light' | 'graphite' | 'slate';
 
@@ -72,13 +74,17 @@ function allowedThemes(): Theme[] {
 /**
  * Приводит тему к допустимой: если шаблон заблокировал тему (lockTheme)
  * или выбранная тема выключена админом — возвращаем тему по умолчанию.
+ * Если у пользователя сохранена выключенная тёмная тема (slate), а графит
+ * доступен — оставляем его в тёмной, а не переводим в светлую.
  */
 function clampTheme(theme: Theme): Theme {
   const { defaultTheme, lockTheme } = getThemeConstraints();
   const fallback = normalizeTheme(defaultTheme);
   if (lockTheme) return fallback;
   const allowed = allowedThemes();
-  return allowed.includes(theme) ? theme : fallback;
+  if (allowed.includes(theme)) return theme;
+  if (theme === 'slate' && allowed.includes('graphite')) return 'graphite';
+  return fallback;
 }
 
 function getInitialTheme(): Theme {

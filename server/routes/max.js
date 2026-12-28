@@ -1,36 +1,185 @@
 /**
- * Routes: /api/max — MAX messenger integration.
+ * Routes: /api/max — MAX messenger integration (бот и авторизация через MAX).
  *
  * Public:
- *   POST /webhook — placeholder for MAX webhook
+ *   POST /webhook                  — события MAX Bot API (проверка X-Max-Bot-Api-Secret)
+ *   POST /auth/init                — создать сессию входа через MAX
+ *   GET  /auth/status/:id          — статус сессии (опрос клиентом)
+ *   POST /auth/complete           — завершить вход и получить токен OkiOk
  *
  * Auth (user):
- *   GET  /link-status — status of MAX linking
- *   POST /link — start linking (code + instructions)
- *   POST /unlink — unlink
- *   GET  /settings — notification settings
- *   PUT  /settings — save notification settings
+ *   POST /auth/link/init         — создать сессию привязки MAX к аккаунту
+ *   DELETE /auth/link            — отвязать MAX
+ *   GET  /link-status            — статус привязки
+ *   POST /link                   — код привязки для старого сценария бота
+ *   POST /unlink                 — отвязать (старый сценарий)
+ *   GET  /settings               — настройки уведомлений MAX
+ *   PUT  /settings               — сохранить настройки
  *
  * Admin:
- *   GET  /admin/bot/status — bot status
- *   POST /admin/bot/start — start bot
- *   POST /admin/bot/stop — stop bot
+ *   GET  /admin/bot/status       — статус бота
+ *   POST /admin/bot/start        — запустить бота
+ *   POST /admin/bot/stop         — остановить бота
  */
 
+import crypto from 'node:crypto';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import pool from '../db.js';
 import { auth, adminOnly, asyncHandler } from '../auth.js';
-import { getMaxBotStatus, startMaxBot, stopMaxBot, createMaxLinkCode } from '../maxBot.js';
+import { getMaxBotStatus, startMaxBot, stopMaxBot, createMaxLinkCode, handleMaxMessage } from '../maxBot.js';
+import {
+  MaxAuthError,
+  completeAuthSession,
+  confirmByBotStart,
+  createAuthSession,
+  getAuthSession,
+  unlinkMaxAccount,
+} from '../maxAuth.js';
 import cache, { TTL } from '../cache.js';
 
 const router = express.Router();
+
+// Ограничение попыток для неавторизованных методов входа через MAX.
+const maxAuthLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много попыток. Попробуйте через минуту.' },
+});
+// Клиент опрашивает статус сессии каждые 2 секунды (30 запросов/мин),
+// поэтому для чтения статуса нужен отдельный, более широкий лимит.
+const maxStatusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 150,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Слишком много запросов. Попробуйте через минуту.' },
+});
+
+function platformOf(req) {
+  return req.body?.platform === 'android' ? 'android' : 'web';
+}
 
 // ============================================================
 // PUBLIC
 // ============================================================
 
-// POST /api/max/webhook — placeholder
+// Дедупликация событий MAX (повторная доставка webhook).
+const seenUpdates = new Set();
+const SEEN_LIMIT = 2000;
+function isDuplicate(key) {
+  if (!key) return false;
+  if (seenUpdates.has(key)) return true;
+  seenUpdates.add(key);
+  if (seenUpdates.size > SEEN_LIMIT) {
+    const it = seenUpdates.values().next();
+    seenUpdates.delete(it.value);
+  }
+  return false;
+}
+
+// POST /api/max/webhook — события MAX Bot API.
 router.post('/webhook', asyncHandler(async (req, res) => {
+  const expected = process.env.MAX_WEBHOOK_SECRET || '';
+  const got = req.get('X-Max-Bot-Api-Secret') || '';
+  if (!expected) {
+    console.warn('[max] MAX_WEBHOOK_SECRET не задан — webhook отклонён');
+    return res.status(503).json({ error: 'MAX webhook не настроен' });
+  }
+  const a = Buffer.from(expected);
+  const b = Buffer.from(got);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(403).json({ error: 'forbidden' });
+  }
+
+  const update = req.body || {};
+  const dedupKey = `${update.update_type}:${update.timestamp}:${update.chat_id || ''}:${update.user?.user_id || ''}`;
+  if (isDuplicate(dedupKey)) return res.json({ ok: true });
+
+  // MAX требует быстрый ответ 200, иначе повторяет доставку. Отвечаем сразу,
+  // а обработку события выполняем асинхронно.
+  res.json({ ok: true });
+
+  void (async () => {
+    try {
+      let authHandled = false;
+      if (update.update_type === 'bot_started' || update.update_type === 'bot_added') {
+        const result = await confirmByBotStart({
+          payload: update.payload,
+          maxUserId: update.user?.user_id,
+          chatId: update.chat_id,
+          username: update.user?.username,
+          name: update.user?.name,
+        });
+        authHandled = result.handled === true;
+      }
+      // Остальные события (меню бота, публикация, кнопки) обрабатывает бот.
+      if (!authHandled && ['bot_started', 'bot_added', 'message_created', 'message_callback'].includes(update.update_type)) {
+        await handleMaxMessage(update);
+      }
+    } catch (err) {
+      console.error('[max] webhook error:', err.message);
+    }
+  })();
+}));
+
+// POST /api/max/auth/init
+router.post('/auth/init', maxAuthLimiter, asyncHandler(async (req, res) => {
+  const session = await createAuthSession({ platform: platformOf(req) });
+  res.json({
+    id: session.id,
+    token: session.token,
+    link: session.link,
+    expires_at: session.expiresAt,
+    ttl: session.ttl,
+  });
+}));
+
+// GET /api/max/auth/status/:id
+router.get('/auth/status/:id', maxStatusLimiter, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const session = await getAuthSession(req.params.id);
+  if (!session) return res.status(404).json({ error: 'Сессия не найдена' });
+  res.json({
+    id: session.id,
+    status: session.status,
+    mode: session.mode,
+    max_username: session.max_username,
+    expires_at: session.expires_at,
+  });
+}));
+
+// POST /api/max/auth/complete
+router.post('/auth/complete', maxAuthLimiter, asyncHandler(async (req, res) => {
+  const { id, token } = req.body || {};
+  try {
+    const result = await completeAuthSession({ id, token, req, res });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof MaxAuthError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    throw err;
+  }
+}));
+
+// POST /api/max/auth/link/init
+router.post('/auth/link/init', auth, maxAuthLimiter, asyncHandler(async (req, res) => {
+  const session = await createAuthSession({ platform: platformOf(req), mode: 'link', linkProfileId: req.user.id });
+  res.json({
+    id: session.id,
+    token: session.token,
+    link: session.link,
+    expires_at: session.expiresAt,
+    ttl: session.ttl,
+  });
+}));
+
+// DELETE /api/max/auth/link
+router.delete('/auth/link', auth, asyncHandler(async (req, res) => {
+  await unlinkMaxAccount(req.user.id);
   res.json({ ok: true });
 }));
 
@@ -64,14 +213,7 @@ router.post('/link', auth, asyncHandler(async (req, res) => {
 
 // POST /api/max/unlink
 router.post('/unlink', auth, asyncHandler(async (req, res) => {
-  const userId = req.user.id;
-  // Find and delete all MAX accounts for this profile
-  await pool.query(`DELETE FROM max_accounts WHERE profile_id = $1`, [userId]);
-  // Clear max_chat_id in notification_settings
-  await pool.query(
-    `UPDATE notification_settings SET max_enabled = false, max_chat_id = '', updated_at = now() WHERE user_id = $1`,
-    [userId]
-  );
+  await unlinkMaxAccount(req.user.id);
   cache.del('settings:singleton');
   res.json({ ok: true });
 }));

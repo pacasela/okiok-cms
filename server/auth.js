@@ -103,7 +103,7 @@ export async function getUserById(id) {
   const { rows } = await pool.query(
     `SELECT id, email, name, phone, role, business_name, business_logo,
             business_description, is_blocked, email_verified, balance, held_amount,
-            birthday, created_at
+            birthday, created_at, avatar, deletion_requested_at
      FROM profiles WHERE id = $1`,
     [id]
   );
@@ -281,13 +281,20 @@ export function adminOnly(req, res, next) {
   next();
 }
 
-// Express middleware: admin or operator (support agent).
+// Staff roles that can access the support desk.
+export const STAFF_ROLES = ['admin', 'operator', 'senior_operator'];
+
+export function isStaffRole(role) {
+  return STAFF_ROLES.includes(role);
+}
+
+// Express middleware: admin, senior operator or operator (support agent).
 export function supportAgent(req, res, next) {
   if (!req.user) {
     return res.status(401).json({ error: 'Требуется авторизация' });
   }
-  if (req.user.role !== 'admin' && req.user.role !== 'operator') {
-    return res.status(403).json({ error: 'Доступ только для администратора или оператора' });
+  if (!isStaffRole(req.user.role)) {
+    return res.status(403).json({ error: 'Доступ только для сотрудников поддержки' });
   }
   next();
 }

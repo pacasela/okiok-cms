@@ -5,7 +5,10 @@
     <link rel="icon" type="image/png" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" href="/pwa-192x192.png" />
     <meta name="theme-color" content="#f9f9ff" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- interactive-widget: на Android клавиатура сжимает layout, а не
+         накрывает поле ввода — без этого под строкой ввода оставалась
+         пустая полоса на высоту клавиатуры/нижнего меню. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <title>OkiOk — доска объявлений</title>
     <meta name="description" content="OkiOk — современная доска объявлений и торговая площадка." />
     <script>

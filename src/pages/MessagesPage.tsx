@@ -13,12 +13,14 @@ import {
 } from '@/lib/api';
 import { socket } from '@/lib/socket';
 import type { Conversation, Message, Attachment, SiteSettings, Category } from '@/lib/types';
-import { formatDateTime, cn } from '@/lib/utils';
+import { formatChatTime, formatPrice, cn } from '@/lib/utils';
+import { getQuickReplies } from '@/lib/quickReplies';
 import { safeAttachmentUrl } from '@/lib/url';
 import {
   MessageSquare, Paperclip, Mic, Send, Search as SearchIcon, LifeBuoy,
-  ChevronDown, X, FileText, Play, Pause, ArrowLeft,
+  X, FileText, Play, Pause, ArrowLeft, CheckCheck, Bot, Smile,
 } from 'lucide-react';
+import { ChatEmojiPicker } from '@/components/chat/ChatEmojiPicker';
 
 interface MessagesPageProps {
   settings: SiteSettings | null;
@@ -68,13 +70,14 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
   const [messages, setMessages] = useState<Message[]>([]);
   const [quick, setQuick] = useState<{ id: number; title: string; text: string }[]>([]);
   const [query, setQuery] = useState('');
-  const [quickOpen, setQuickOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState('');
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
+  const draftRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const convId = route?.query?.get('id') || route?.params?.id || '';
@@ -118,6 +121,25 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
     (c.last_message ?? '').toLowerCase().includes(search);
 
   const list = (tab === 'selling' ? selling : buying).filter(match);
+
+  // Подсказки в поле ввода: поддержка — серверные шаблоны, личные чаты —
+  // по категории объявления и роли (продавец/покупатель).
+  const isChatSeller = !!active && active.seller_id === user?.id;
+  const chatQuick = !active
+    ? []
+    : active.is_support
+      ? quick.map((q) => ({ key: `q${q.id}`, title: q.title, text: q.text }))
+      : getQuickReplies({ categoryName: active.listing?.category_name, isSeller: isChatSeller });
+
+  // Назад из переписки: к объявлению, из которого пришли, иначе к списку
+  // диалогов. Просто setActive(null) уводил в «почту» в обход объявления.
+  const closeChat = useCallback(() => {
+    if (active?.listing?.slug) {
+      navigate(`/product/${active.listing.slug}`);
+      return;
+    }
+    setActive(null);
+  }, [active]);
 
   const openConversation = useCallback(async (conv: Conversation) => {
     setActive(conv);
@@ -176,6 +198,7 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
       const m = await sendMessage(active.id, text);
       setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
       setDraft('');
+      setEmojiOpen(false);
       loadConversations();
     } catch (e: LegacyAny) {
       toast.error(e?.message ?? 'Не удалось отправить');
@@ -190,13 +213,30 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
     try {
       const m = await sendMessage(active.id, text);
       setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-      setQuickOpen(false);
       loadConversations();
     } catch (e: LegacyAny) {
       toast.error(e?.message ?? 'Не удалось отправить');
     } finally {
       setSending(false);
     }
+  }
+
+  /** Вставка эмодзи в черновик на позицию курсора. */
+  function insertEmoji(emoji: string) {
+    const el = draftRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const next = draft.slice(0, start) + emoji + draft.slice(end);
+    setDraft(next);
+    requestAnimationFrame(() => {
+      el?.focus();
+      const pos = Math.min(start + emoji.length, next.length);
+      try {
+        el?.setSelectionRange(pos, pos);
+      } catch {
+        /* поле не в фокусе */
+      }
+    });
   }
 
   async function sendFile(file: File, duration?: number | null) {
@@ -373,7 +413,7 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
               <div className="ok-chat-head">
                 <button
                   type="button"
-                  onClick={() => setActive(null)}
+                  onClick={closeChat}
                   className="ok-chat-back"
                   aria-label="Назад"
                 >
@@ -410,7 +450,12 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      <small>{active.listing.title}</small>
+                      <small>
+                        {active.listing.title}
+                        {active.listing.price > 0
+                          ? ` · ${formatPrice(active.listing.price, active.listing.currency)}`
+                          : ''}
+                      </small>
                     </button>
                   )}
                 </div>
@@ -437,7 +482,11 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
                     return (
                       <div key={m.id} className={cn('ok-bubble-row', mine && 'mine')}>
                         <div className={cn('ok-bubble', mine && 'mine')}>
-                          {!mine && <p className="ok-bubble-sender">{m.sender_name}</p>}
+                          {m.is_ai ? (
+                            <p className="ok-bubble-sender ok-ai-sender"><Bot size={11} /> AI-помощник</p>
+                          ) : !mine ? (
+                            <p className="ok-bubble-sender">{m.sender_name}</p>
+                          ) : null}
                           {m.body && <p className="ok-bubble-text">{m.body}</p>}
                           {atts.length > 0 && (
                             <div className={cn('ok-bubble-attachments', images.length > 1 && 'grid')}>
@@ -451,7 +500,16 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
                               ))}
                             </div>
                           )}
-                          <p className="ok-bubble-time">{formatDateTime(m.created_at)}</p>
+                          <p className="ok-bubble-time">
+                            {formatChatTime(m.created_at)}
+                            {mine && (
+                              <CheckCheck
+                                size={12}
+                                aria-label={m.read_at ? 'Прочитано' : 'Отправлено'}
+                                className={cn('ok-bubble-ticks', m.read_at && 'is-read')}
+                              />
+                            )}
+                          </p>
                         </div>
                       </div>
                     );
@@ -460,35 +518,27 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
                 <div ref={bottomRef} />
               </div>
 
-              {quick.length > 0 && (
-                <div className="ok-quick-bar">
-                  <button
-                    type="button"
-                    onClick={() => setQuickOpen((v) => !v)}
-                    className="ok-quick-toggle"
-                  >
-                    <span><SparkleIcon /> Быстрые сообщения</span>
-                    <ChevronDown size={15} className={cn('transition-transform', quickOpen && 'rotate-180')} />
-                  </button>
-                  {quickOpen && (
-                    <div className="ok-quick-list">
-                      {quick.map((q) => (
-                        <button
-                          key={q.id}
-                          type="button"
-                          onClick={() => sendQuick(q.text)}
-                          disabled={sending}
-                          className="ok-chip"
-                        >
-                          {q.title}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+              {chatQuick.length > 0 && (
+                <div className="ok-quick-chips">
+                  {chatQuick.map((q) => (
+                    <button
+                      key={q.key}
+                      type="button"
+                      onClick={() => sendQuick(q.text)}
+                      disabled={sending}
+                      className="ok-chip"
+                      title={q.text}
+                    >
+                      {q.title}
+                    </button>
+                  ))}
                 </div>
               )}
 
               <div className="ok-chat-compose">
+                {emojiOpen && (
+                  <ChatEmojiPicker onPick={insertEmoji} onClose={() => setEmojiOpen(false)} />
+                )}
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
@@ -509,6 +559,7 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
                   }}
                 />
                 <input
+                  ref={draftRef}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -520,6 +571,15 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
                   placeholder="Сообщение…"
                   aria-label="Сообщение"
                 />
+                <button
+                  type="button"
+                  onClick={() => setEmojiOpen((v) => !v)}
+                  aria-label="Эмодзи"
+                  aria-expanded={emojiOpen}
+                  className={cn('ok-compose-btn', emojiOpen && 'is-active')}
+                >
+                  <Smile size={18} />
+                </button>
                 {draft.trim() ? (
                   <button
                     type="button"
@@ -551,14 +611,6 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
   );
 }
 
-function SparkleIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ color: 'var(--primary)' }}>
-      <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
-    </svg>
-  );
-}
-
 /** Вложение: картинка, документ или голосовое с проигрывателем. */
 function AttachmentView({
   att,
@@ -575,7 +627,7 @@ function AttachmentView({
   const [measured, setMeasured] = useState<number | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const safeSrc = safeAttachmentUrl(att.file_path);
-  if (!safeSrc) return null;
+  if (!safeSrc) return <span className="ok-attach-doc">Вложение недоступно</span>;
 
   if (isImage(att)) {
     const idx = images.indexOf(safeSrc);

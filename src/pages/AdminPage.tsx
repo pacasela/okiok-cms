@@ -14,7 +14,7 @@ import {
 } from '@/lib/api';
 import { formatPrice, formatDate, formatDateTime, getStatusLabel, getStatusColor, cn, slugify } from '@/lib/utils';
 import { safeAttachmentUrl, safeExternalUrl } from '@/lib/url';
-import { LayoutDashboard, Users, FileText, FolderTree, Settings, TrendingUp, Eye, Ban, Check, Trash2, Edit, Plus, Save, Search, Shield, Tag, Store, Bot, Map, LifeBuoy, Bell, Mail as MailIcon, Send, CreditCard, Wallet, AlertTriangle, Star, Gavel, X, Car, Home, Briefcase, Wrench, Tv, Smartphone, Laptop, Shirt, TreePine, PawPrint, Baby, Music, Package, Building, Dumbbell, Book, Dog, Cat, Zap, ExternalLink, Globe, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, Users, FileText, FolderTree, Settings, TrendingUp, Eye, Ban, Check, Trash2, Edit, Plus, Save, Search, Shield, Tag, Store, Bot, Map, LifeBuoy, Bell, Mail as MailIcon, Send, CreditCard, Wallet, AlertTriangle, Star, Gavel, X, Car, Home, Briefcase, Wrench, Tv, Smartphone, Laptop, Shirt, TreePine, PawPrint, Baby, Music, Package, Building, Dumbbell, Book, Dog, Cat, Zap, ExternalLink, Globe, RefreshCw, Sparkles } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { AdminParserPage, AdminRegionsPage } from '@/pages/AdminParserPage';
 const ICON_MAP: Record<string, LucideIcon> = {
@@ -28,6 +28,7 @@ const ICON_MAP: Record<string, LucideIcon> = {
 import {
   fetchSupportTickets, fetchMessages, sendMessageWithAttachment,
   updateTicketStatus, fetchAdminNotificationSettings, updateAdminNotificationSettings,
+  generateSupportAiDraft,
 } from '@/lib/api';
 import { AdminNotificationSettings } from '@/lib/types';
 import AdminBroadcastsPanel from '@/components/admin/AdminBroadcastsPanel';
@@ -36,11 +37,14 @@ import { HomeBuilder } from '@/components/admin/HomeBuilder';
 import { AdminTemplatesPanel } from '@/components/admin/AdminTemplates';
 import { AdminModules } from '@/components/admin/AdminModules';
 import { AdminStorePanel } from '@/components/admin/AdminStore';
-import { AdminForum } from '@/components/admin/AdminForum';
 import { AdminTeam } from '@/components/admin/AdminTeam';
 import { AdminSidebar, AdminTopbar, type AdminSection } from '@/components/admin/AdminSidebar';
 import { AdminClassification } from '@/components/admin/AdminClassification';
+import { AdminHealth } from '@/components/admin/AdminHealth';
+import { AdminCron } from '@/components/admin/AdminCron';
+import { AdminSeoLandings } from '@/components/admin/AdminSeoLandings';
 import { VerifiedIcon } from '@/components/VerifiedIcon';
+import { AdminPushSetup } from '@/components/AdminPushSetup';
 
 interface AdminPageProps {
   settings: SiteSettings | null;
@@ -54,9 +58,12 @@ const SECTION_MAP: Record<string, AdminSection> = {
   ads: 'ads', categories: 'categories', classification: 'classification', companies: 'companies',
   'companies-mod': 'companies-mod', complaints: 'complaints', reviews: 'reviews',
   stories: 'stories', users: 'users', telegram: 'telegram', max: 'max',
-  forum: 'forum', team: 'team',
+  team: 'team',
   support: 'support', 'paid-services': 'paid-services', domains: 'domains', payments: 'payments',
   parser: 'parser', regions: 'regions', settings: 'settings', stats: 'stats',
+  health: 'health',
+  cron: 'cron',
+  'seo-landings': 'seo-landings',
   'home-builder': 'home-builder',
   templates: 'templates',
   modules: 'modules',
@@ -257,8 +264,12 @@ function AdminQuickReplies() {
         <AdminTopbar onToggleMobile={() => setMobileMenuOpen(true)} activeSection={section} />
         <main className="flex-1 overflow-y-auto px-4 py-6 lg:px-7">
           <div style={{ maxWidth: 1320, margin: '0 auto' }}>
+            <AdminPushSetup />
             {section === 'dashboard' && <AdminDashboard />}
             {section === 'stats' && <AdminStats />}
+            {section === 'health' && <AdminHealth />}
+            {section === 'cron' && <AdminCron />}
+            {section === 'seo-landings' && <AdminSeoLandings categories={categories} />}
             {section === 'users' && <AdminUsers />}
             {section === 'ads' && <AdminListings />}
             {section === 'payments' && <AdminPaymentProviders />}
@@ -273,7 +284,6 @@ function AdminQuickReplies() {
             {section === 'complaints' && <AdminReviewComplaintsTab />}
             {section === 'broadcasts' && <AdminBroadcastsPanel />}
             {section === 'max' && <AdminMaxPanel />}
-            {section === 'forum' && <AdminForum />}
             {section === 'team' && <AdminTeam />}
             {section === 'stories' && <AdminStoriesTab />}
             {section === 'categories' && <AdminCategories categories={categories} refresh={refreshCategories} />}
@@ -637,7 +647,8 @@ function AdminStats() {
           </div>
         </div>
 
-        {/* Open disputes */}
+        {/* Open disputes — только пока безопасные сделки включены */}
+        {s.safeDealsEnabled !== false && (
         <div>
           <h2 className="mb-3 text-lg font-bold text-cream-50">Открытые споры</h2>
           <div className="card divide-y divide-white/10">
@@ -660,6 +671,7 @@ function AdminStats() {
             ))}
           </div>
         </div>
+        )}
       </div>
     </div>
   );
@@ -1237,6 +1249,7 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
   );
   const [mailEnabled, setMailEnabled] = useState(settings?.mail_enabled ?? false);
   const [shopDomainsEnabled, setShopDomainsEnabled] = useState(settings?.shop_domains_enabled ?? true);
+  const [safeDealsEnabled, setSafeDealsEnabled] = useState(settings?.safe_deals_enabled ?? false);
   const [searchSmart, setSearchSmart] = useState(settings?.search_smart_enabled ?? true);
   const [searchTypos, setSearchTypos] = useState(settings?.search_typo_tolerance ?? true);
   const [searchMinLength, setSearchMinLength] = useState(settings?.search_min_query_length ?? 2);
@@ -1277,6 +1290,7 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
       setRequireEmailVerification(settings.require_email_verification ?? false);
       setMailEnabled(settings.mail_enabled ?? false);
       setShopDomainsEnabled(settings.shop_domains_enabled ?? true);
+      setSafeDealsEnabled(settings.safe_deals_enabled ?? false);
       setSearchSmart(settings.search_smart_enabled ?? true);
       setSearchTypos(settings.search_typo_tolerance ?? true);
       setSearchMinLength(settings.search_min_query_length ?? 2);
@@ -1310,6 +1324,7 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
         delivery_provider: form.delivery_provider,
         mail_enabled: mailEnabled,
         shop_domains_enabled: shopDomainsEnabled,
+        safe_deals_enabled: safeDealsEnabled,
         search_smart_enabled: searchSmart,
         search_typo_tolerance: searchTypos,
         search_min_query_length: searchMinLength,
@@ -1482,6 +1497,36 @@ function AdminSettings({ settings, refresh }: { settings: SiteSettings | null; r
                 className={cn(
                   'absolute top-1 h-5 w-5 rounded-full bg-white transition-all',
                   shopDomainsEnabled ? 'left-6' : 'left-1'
+                )}
+              />
+            </button>
+          </div>
+        </div>
+
+        {/* ===== Безопасные сделки ===== */}
+        <div className="border-t border-white/10 pt-4">
+          <h3 className="mb-3 font-display text-lg text-cream-50">Безопасные сделки</h3>
+          <div className="flex items-center justify-between gap-4 rounded-lg bg-white/5 p-4">
+            <div>
+              <p className="font-medium text-cream-50">Оплата через платформу (эскроу)</p>
+              <p className="text-xs text-cream-100/70">
+                При выключении споры и заказы скрыты из панелей и мобильного приложения,
+                выплаты и возвраты по ним запрещены. Исторические данные сохраняются.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSafeDealsEnabled((v) => !v)}
+              aria-pressed={safeDealsEnabled}
+              className={cn(
+                'relative h-7 w-12 shrink-0 rounded-full transition-colors',
+                safeDealsEnabled ? 'bg-gold-400' : 'bg-white/15'
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-1 h-5 w-5 rounded-full bg-white transition-all',
+                  safeDealsEnabled ? 'left-6' : 'left-1'
                 )}
               />
             </button>
@@ -1700,6 +1745,7 @@ function AdminSupport() {
   const [reply, setReply] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [sending, setSending] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
 
   const load = useCallback(() => {
     let cancelled = false;
@@ -1751,6 +1797,19 @@ function AdminSupport() {
     } catch (e: LegacyAny) {
       toast.error(e?.message ?? 'Ошибка');
     }
+  }
+
+  // ИИ-ассистент: черновик ответа по переписке (GigaChat на сервере).
+  async function generateAiDraft() {
+    if (!active) return;
+    setAiBusy(true);
+    try {
+      const draft = await generateSupportAiDraft(active.id);
+      setReply(draft);
+    } catch (e: LegacyAny) {
+      toast.error(e?.message ?? 'ИИ не ответил, попробуйте позже');
+    }
+    setAiBusy(false);
   }
 
   const filtered = tickets.filter((t) => {
@@ -1876,6 +1935,16 @@ function AdminSupport() {
                   </div>
                 )}
                 <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={generateAiDraft}
+                    disabled={aiBusy || !active}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 text-cream-100/70 hover:border-gold-400/40 hover:text-gold-400 disabled:opacity-40"
+                    title="ИИ-черновик ответа"
+                    aria-label="ИИ-черновик ответа"
+                  >
+                    {aiBusy ? <span className="ok-spinner" /> : <Sparkles size={18} />}
+                  </button>
                   <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/10 text-cream-100/70 hover:border-gold-400/40 hover:text-gold-400">
                     <Plus size={18} />
                     <input type="file" accept="image/*" className="hidden" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />

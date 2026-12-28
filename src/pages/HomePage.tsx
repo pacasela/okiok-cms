@@ -16,6 +16,7 @@ import { AppLayout } from '@/components/AppLayout';
 import { ListingCard, ListingCardSkeleton } from '@/components/ListingCard';
 import { ListingGrid } from '@/components/ListingGrid';
 import { CategoryGrid, CategoryGridSkeleton } from '@/components/CategoryGrid';
+import { CategorySlider } from '@/components/CategorySlider';
 import { AutoRow } from '@/components/AutoRow';
 import { useSEO } from '@/lib/seo';
 import { navigate } from '@/lib/router';
@@ -44,7 +45,7 @@ type HomeSort = 'new' | 'cheap' | 'expensive';
 const DEFAULT_CONFIG: HomeConfig = {
   modules: [
     { id: 'hero', type: 'hero', enabled: true, order: 0, title: 'Баннер', settings: { heroTitle: 'Найдите всё, что нужно', heroSubtitle: 'Покупайте и продавайте на OkiOk', showCTA: true, ctaText: 'Разместить объявление', showPaidButton: true, paidButtonText: 'Платные услуги' } },
-    { id: 'categories', type: 'categories', enabled: true, order: 1, title: 'Каталог', settings: { sectionTitle: 'Каталог', maxItems: 12, showAllLink: true, allLinkText: 'Все категории', bordered: true } },
+    { id: 'categories', type: 'categories', enabled: true, order: 1, title: 'Каталог', settings: { sectionTitle: 'Каталог', slider: false, maxItems: 12, showAllLink: true, allLinkText: 'Все категории', bordered: true } },
     { id: 'companies', type: 'companies', enabled: true, order: 2, title: 'Шопы', settings: { sectionTitle: 'Шопы', gradient: true } },
     { id: 'premium', type: 'premium', enabled: true, order: 3, title: 'Премиум-магазины', settings: { sectionTitle: 'Премиум-магазины', cardWidth: 200, showRating: true, showDescription: true } },
     { id: 'featured', type: 'featured', enabled: true, order: 4, title: 'VIP', settings: { sectionTitle: 'VIP-объявления', showAllLink: true, allLinkText: 'Смотреть все', cardWidth: 240, maxItems: 10 } },
@@ -55,6 +56,11 @@ const DEFAULT_CONFIG: HomeConfig = {
 
 function gS(m: HomeModule, k: string): string { return String(m.settings[k] ?? ''); }
 function gB(m: HomeModule, k: string): boolean { return m.settings[k] !== false && m.settings[k] !== 'false'; }
+/** Включено только явно (для опций, у которых дефолт — выключено). */
+function isOn(m: HomeModule, k: string): boolean {
+  const v = m.settings[k];
+  return v === true || v === 'true';
+}
 function gN(m: HomeModule, k: string, fb: number): number { const v = m.settings[k]; return typeof v === 'number' ? v : Number(v) || fb; }
 
 function InlineText({ value, onSave, editing, className }: { value: string; onSave: (v: string) => void; editing: boolean; className?: string }) {
@@ -101,8 +107,12 @@ function SettingsPanel({ mod, onChange, onClose }: { mod: HomeModule; onChange: 
         { k: 'showPaidButton', l: 'Кнопка услуг', t: 'toggle' }, { k: 'paidButtonText', l: 'Текст кнопки', t: 'text' },
       ];
       case 'categories': return [
-        { k: 'sectionTitle', l: 'Заголовок', t: 'text' }, { k: 'maxItems', l: 'Макс. элементов', t: 'number' },
-        { k: 'showAllLink', l: 'Ссылка Все', t: 'toggle' }, { k: 'allLinkText', l: 'Текст ссылки', t: 'text' }, { k: 'bordered', l: 'Рамка', t: 'toggle' },
+        { k: 'sectionTitle', l: 'Заголовок', t: 'text' },
+        { k: 'slider', l: 'Слайдер вместо сетки', t: 'toggle' },
+        { k: 'maxItems', l: 'Макс. элементов (сетка)', t: 'number' },
+        { k: 'showAllLink', l: 'Ссылка Все', t: 'toggle' },
+        { k: 'allLinkText', l: 'Текст ссылки', t: 'text' },
+        { k: 'bordered', l: 'Рамка', t: 'toggle' },
       ];
       case 'stories':
       case 'companies': return [{ k: 'sectionTitle', l: 'Заголовок', t: 'text' }, { k: 'gradient', l: 'Градиент', t: 'toggle' }];
@@ -169,6 +179,8 @@ export function HomePage({ settings, categories, onSearch }: HomePageProps) {
     limit: 20,
     orderBy: sort === 'new' ? 'created_at' : 'price',
     ascending: sort === 'cheap',
+    // VIP не дублируем в обычной ленте: они уже в карусели выше.
+    excludeFeatured: true,
   });
 
   const [editMode, setEditMode] = useState(false);
@@ -228,7 +240,8 @@ export function HomePage({ settings, categories, onSearch }: HomePageProps) {
   // но новые сохранения уже используют «companies».
   const shopsCfgId = homeConfig.modules.some((m) => m.id === 'companies') ? 'companies' : 'stories';
   const hm = modById('hero'), cm = modById('categories'), smod = modById(shopsCfgId), fm = modById('featured'), lm = modById('listings');
-  const topCats = useMemo(() => categories.filter((x) => !x.parent_id && x.is_active).slice(0, gN(cm, 'maxItems', 12)), [categories, cm]);
+  const rootCats = useMemo(() => categories.filter((x) => !x.parent_id && x.is_active), [categories]);
+  const topCats = useMemo(() => rootCats.slice(0, gN(cm, 'maxItems', 12)), [rootCats, cm]);
   // Порядок и ротацию (продвигаемых и обычных) задаёт сервер
   // (/api/services/shop-companies). Старые сохранённые заголовки
   // «Шопсы» / «Шопы (Магазины)» приводим к новому названию блока.
@@ -263,6 +276,12 @@ export function HomePage({ settings, categories, onSearch }: HomePageProps) {
       {panelId && <SettingsPanel mod={modById(panelId)} onChange={setSetting} onClose={() => setPanelId(null)} />}
 
       {/* ═══ HERO ═══ */}
+      {/* Ровно один h1 на странице: скрытый заголовок. Видимый заголовок hero
+          ниже — h2 (стили общие), поэтому h1 остаётся, даже если hero скрыт
+          модулем или конструктором. */}
+      <h1 className="sr-only">
+        {settings?.site_name ?? 'OkiOk'} — доска объявлений и магазины
+      </h1>
       <ModuleSlot
         name="home.hero"
         props={{ config: hm, settings, editMode }}
@@ -272,9 +291,9 @@ export function HomePage({ settings, categories, onSearch }: HomePageProps) {
               <SectionBar title={hm.title} enabled={hm.enabled} modIdx={modIdx('hero')} total={sorted.length} editing={editMode} onUp={() => moveMod('hero', -1)} onDown={() => moveMod('hero', 1)} onToggle={() => toggleMod('hero')} onSettings={() => setPanelId('hero')} />
               <span className="ok-hero-circle" aria-hidden="true" />
               <div className="ok-hero-content">
-                <h1 id="hero-title">
+                <h2 id="hero-title">
                   <InlineText value={gS(hm, 'heroTitle') || 'Найдите всё, что нужно'} onSave={(v) => setSetting('hero', 'heroTitle', v)} editing={editMode} />
-                </h1>
+                </h2>
                 <p>
                   <InlineText value={gS(hm, 'heroSubtitle') || 'Покупайте и продавайте на OkiOk'} onSave={(v) => setSetting('hero', 'heroSubtitle', v)} editing={editMode} />
                 </p>
@@ -299,7 +318,17 @@ export function HomePage({ settings, categories, onSearch }: HomePageProps) {
               </button>
             )}
           </div>
-          {categories.length > 0 ? <CategoryGrid categories={topCats} /> : <CategoryGridSkeleton />}
+          {categories.length > 0 ? (
+            // Слайдер по умолчанию: категорий много, сетка из 12 всё равно
+            // не помещает их все. Админ может вернуть сетку в настройках модуля.
+            isOn(cm, 'slider') ? (
+              <CategorySlider categories={rootCats} />
+            ) : (
+              <CategoryGrid categories={topCats} />
+            )
+          ) : (
+            <CategoryGridSkeleton />
+          )}
         </section>
       )}
 
@@ -319,13 +348,10 @@ export function HomePage({ settings, categories, onSearch }: HomePageProps) {
             </button>
           </div>
           {(() => {
-            const layout = shopsLoading
-              ? 'carousel'
-              : shops.length <= 1
-                ? 'single'
-                : shops.length === 2
-                  ? 'pair'
-                  : 'carousel';
+            // Всегда горизонтальная карусель: при 1–2 магазинах раньше
+            // включался режим «pair/single» на всю ширину, и карточки были
+            // огромными. Теперь как у VIP-объявлений.
+            const layout = 'carousel';
             const skeletonCount = 3;
             const content = shopsLoading
               ? Array.from({ length: skeletonCount }).map((_, i) => <ShopStoreCardSkeleton key={i} layout="carousel" />)

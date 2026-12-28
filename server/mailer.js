@@ -37,7 +37,9 @@ export function invalidateMailCache() {
 // Полностью ли сконфигурирован SMTP (хост+логин+пароль).
 export async function isSmtpConfigured() {
   const s = await getSmtpSettings();
-  return Boolean(s.smtp_host && s.smtp_user && s.smtp_pass);
+  // Локальный Postfix принимает письма с 127.0.0.1 без авторизации.
+  const localRelay = ['127.0.0.1', 'localhost', '::1'].includes(String(s.smtp_host));
+  return Boolean(s.smtp_host && ((s.smtp_user && s.smtp_pass) || localRelay));
 }
 
 // Включена ли отправка писем (mail_enabled).
@@ -61,8 +63,16 @@ async function getTransporter() {
       host: s.smtp_host,
       port: s.smtp_port,
       secure,
-      auth: { user: s.smtp_user, pass: s.smtp_pass },
     };
+    // Локальный relay: трафик не покидает loopback, STARTTLS с сертификатом
+    // okiok.ru не нужен (иначе nodemailer проверяет altname для 127.0.0.1).
+    if (['127.0.0.1', 'localhost', '::1'].includes(String(s.smtp_host))) {
+      opts.ignoreTLS = true;
+    }
+    // auth только если заданы логин и пароль (локальному relay он не нужен).
+    if (s.smtp_user && s.smtp_pass) {
+      opts.auth = { user: s.smtp_user, pass: s.smtp_pass };
+    }
     // STARTTLS — не secure-порт, но принудительно включаем STARTTLS.
     if (s.smtp_secure === 'STARTTLS' || s.smtp_secure === 'TLS') {
       opts.requireTLS = true;
@@ -82,16 +92,16 @@ function mailFrom(s) {
 // ===================== HTML-шаблоны (цвета OkiOk) =====================
 const GRADIENT = 'linear-gradient(135deg, #4f46e5 0%, #34d399 50%, #ec4899 100%)';
 
-function layout(innerHtml) {
+function layoutLegacy(innerHtml) {
   return `<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
-    body { margin:0; padding:0; background:#0b0f1a; font-family:'Inter','Segoe UI',Arial,sans-serif; }
+    body { margin:0; padding:0; background:#0b0f1a; background-image:radial-gradient(900px 420px at 50% -10%, #1d2747 0%, #0b0f1a 60%); font-family:'Inter','Segoe UI',Arial,sans-serif; }
     .wrap { max-width:520px; margin:0 auto; padding:32px 16px; }
-    .card { background:#141a2e; border-radius:20px; padding:36px 32px; border:1px solid rgba(255,255,255,0.08); }
+    .card { background:linear-gradient(180deg,#171e34 0%,#12182a 100%); border-radius:22px; padding:38px 32px 30px; border:1px solid rgba(255,255,255,0.09); box-shadow:0 24px 60px rgba(0,0,0,0.38); }
     .logo { display:flex; align-items:center; justify-content:center; gap:8px; margin-bottom:24px; }
     .logo-badge { width:40px; height:40px; border-radius:12px; background:${GRADIENT}; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:800; font-size:20px; }
     .logo-text { color:#fff; font-weight:800; font-size:22px; letter-spacing:0.5px; }
@@ -102,6 +112,10 @@ function layout(innerHtml) {
     .btn { display:inline-block; background:${GRADIENT}; color:#fff; text-decoration:none; font-weight:700; font-size:15px; padding:14px 28px; border-radius:12px; }
     .btn-wrap { text-align:center; margin-bottom:24px; }
     .note { font-size:13px; color:#7c86a1; text-align:center; margin:0; }
+.footer { margin-top:26px; }
+.footer-line { height:1px; background:rgba(255,255,255,0.08); margin:0 0 16px; }
+.footer-text { font-size:12px; line-height:1.6; color:#6f7a96; text-align:center; margin:0 0 6px; }
+.footer-brand { font-size:12px; color:#8b96b3; text-align:center; margin:0; font-weight:600; letter-spacing:0.3px; }
   </style>
 </head>
 <body>
@@ -112,10 +126,67 @@ function layout(innerHtml) {
         <div class="logo-text">OkiOk</div>
       </div>
       ${innerHtml}
+      <div class="footer">
+        <div class="footer-line"></div>
+        <p class="footer-text">Это письмо отправлено автоматически. Если у вас есть вопросы — ответьте на него или напишите в поддержку.</p>
+        <p class="footer-brand">OkiOk · доска объявлений</p>
+      </div>
     </div>
   </div>
 </body>
 </html>`;
+}
+
+/**
+ * Общий layout письма: светлый фон, белая карточка, брендовый синий,
+ * левое выравнивание и компактный футер. Читается и на телефоне, и в вебе.
+ */
+function layout(innerHtml) {
+  return `<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { margin:0; padding:0; background:#f2f4f8; font-family:'Inter','Segoe UI',Arial,sans-serif; color:#1b2333; }
+  .wrap { max-width:560px; margin:0 auto; padding:28px 16px 36px; }
+  .card { background:#ffffff; border-radius:18px; padding:32px 30px 26px; border:1px solid #e4e8f0; box-shadow:0 10px 30px rgba(20,30,60,0.06); }
+  .logo { display:flex; align-items:center; gap:10px; margin-bottom:26px; }
+  .logo-badge { width:36px; height:36px; border-radius:11px; background:#415f91; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:800; font-size:16px; letter-spacing:0.3px; object-fit:cover; }
+  .logo-text { color:#1b2333; font-weight:800; font-size:19px; letter-spacing:-0.2px; }
+  h1 { color:#141a26; font-size:21px; line-height:1.3; text-align:left; margin:0 0 12px; font-weight:750; letter-spacing:-0.3px; }
+  p { color:#4a5568; font-size:15px; line-height:1.65; text-align:left; margin:0 0 20px; }
+  .code-box { background:#f3f6fc; border:1px solid #dbe4f3; border-radius:12px; padding:18px; text-align:center; margin-bottom:22px; }
+  .code { color:#1d3a63; font-size:34px; font-weight:800; letter-spacing:9px; }
+  .btn { display:inline-block; background:#415f91; color:#ffffff !important; text-decoration:none; font-weight:700; font-size:15px; padding:13px 26px; border-radius:11px; }
+  .btn-wrap { text-align:left; margin-bottom:22px; }
+  .note { font-size:13px; color:#7b8699; text-align:left; margin:0; }
+  .footer { margin-top:24px; padding-top:16px; border-top:1px solid #e8ecf3; }
+  .footer-text { font-size:12px; line-height:1.6; color:#8a94a6; text-align:left; margin:0 0 4px; }
+  .footer-brand { font-size:12px; color:#5d6b82; text-align:left; margin:0; font-weight:600; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="logo">
+        <img class="logo-badge" src="${getFrontendOrigin()}/pwa-192x192.png" width="36" height="36" alt="OkiOk" />
+        <div class="logo-text">OkiOk</div>
+      </div>
+      ${innerHtml}
+      <div class="footer">
+        <p class="footer-text">Это письмо отправлено автоматически. Ответьте на него, если нужна помощь.</p>
+        <p class="footer-brand">OkiOk · доска объявлений</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+/** Общий layout письма — для тестов и внешних вызовов. */
+export function renderEmailLayout(innerHtml) {
+  return layout(innerHtml);
 }
 
 export function renderVerificationHtml(code, verifyLink) {

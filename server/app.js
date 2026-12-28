@@ -1,5 +1,6 @@
 import dns from 'node:dns';
 dns.setDefaultResultOrder('ipv4first');
+import { randomUUID } from 'node:crypto';
 import './env.js';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -13,7 +14,9 @@ import cookieParser from 'cookie-parser';
 import initWebSocket from './ws.js';
 import pool from './db.js';
 import { resolveMeta, applyMeta, createTemplateReader } from './html-meta.js';
-import { startExpiryTimer } from './expiryTimer.js';
+import { startExpiryTimer, expireNow } from './expiryTimer.js';
+import { startProfileDeletionTimer, processPendingDeletions } from './profileDeletion.js';
+import { registerCronJob } from './cronRegistry.js';
 
 import { errorHandler, notFoundApi, uploadDir } from './middleware.js';
 
@@ -29,6 +32,9 @@ import listingMediaRoutes from './routes/listingMedia.js';
 import classificationRoutes from './routes/classification.js';
 import profilesRoutes from './routes/profiles.js';
 import favoritesRoutes from './routes/favorites.js';
+import savedSearchesRoutes from './routes/savedSearches.js';
+import aiRoutes from './routes/ai.js';
+import seoLandingsRoutes from './routes/seoLandings.js';
 import chatsRoutes from './routes/chats.js';
 import notificationsRoutes from './routes/notifications.js';
 import uniboardRoutes from './routes/uniboard.js';
@@ -48,6 +54,8 @@ import paidServicesRoutes, { paidServicesAdminRoutes } from './routes/paidServic
 import promosRoutes from './routes/promos.js';
 import userServicesRoutes from './routes/userServices.js';
 import operatorRoutes from './routes/operator.js';
+import supportRoutes from './routes/support.js';
+import adminRequestsRoutes from './routes/adminRequests.js';
 import seoRoutes from './routes/seo.js';
 import pushRoutes from './routes/push.js';
 import autoRepliesRoutes from './routes/autoReplies.js';
@@ -61,7 +69,7 @@ import {
   createRuntimeApiRouter,
   createRuntimeAssetsRouter,
 } from './modules/loader.js';
-// import { initMaxBot } from './maxBot.js';
+import { initMaxBot } from './maxBot.js';
 // NOTE: безопасные сделки (orders), корзина, аукционы и вывод средств
 // удалены из продукта. Баланс и пополнение остались только для покупки
 // платных услуг (продвижения), поэтому платёжные роуты сохраняются.
@@ -239,6 +247,24 @@ const corsOptionsDelegate = (_req, callback) => {
 };
 app.use(cors(corsOptionsDelegate));
 
+// --- CSRF: проверка Origin для изменяющих запросов ---
+// SameSite=Lax cookie и CORS уже отсекают большинство cross-site CSRF, но
+// явная проверка Origin добавляет независимый слой: если браузер прислал
+// Origin и он не из allow-list, изменяющий запрос отклоняется с 403.
+// Клиенты без Origin (curl, вебхуки платёжных систем, нативные приложения)
+// не затрагиваются. Вебхуки платежей исключены: у них собственная проверка
+// подписи и провайдер не обязан присылать Origin.
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+app.use((req, res, next) => {
+  if (!MUTATING_METHODS.has(req.method)) return next();
+  if (/^\/api(\/v1)?\/payments\/webhook\//.test(req.path)) return next();
+  const origin = req.headers.origin;
+  if (origin && !allowedOrigins.has(origin)) {
+    return res.status(403).json({ error: 'Запрос отклонён: недопустимый Origin' });
+  }
+  next();
+});
+
 app.use(express.json({
   limit: '5mb',
   verify: (req, _res, buf) => {
@@ -251,6 +277,31 @@ app.use(express.urlencoded({ extended: true }));
 
 // Parse cookies so auth middleware can read the httpOnly `token` cookie.
 app.use(cookieParser());
+
+// --- Структурированное логирование запросов (JSON lines в journald) ---
+// В лог попадают только метод, путь без query, статус, длительность и IP.
+// Тела запросов, заголовки, cookie и токены НЕ логируются.
+app.use((req, res, next) => {
+  const incoming = String(req.headers['x-request-id'] || '');
+  req.id = /^[\w-]{1,64}$/.test(incoming) ? incoming : randomUUID();
+  res.setHeader('X-Request-Id', req.id);
+  const startedAt = process.hrtime.bigint();
+  res.on('finish', () => {
+    if (!req.originalUrl.startsWith('/api')) return;
+    const ms = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    console.log(JSON.stringify({
+      level: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info',
+      msg: 'http_request',
+      id: req.id,
+      method: req.method,
+      path: req.originalUrl.split('?')[0],
+      status: res.statusCode,
+      ms: Math.round(ms),
+      ip: req.ip,
+    }));
+  });
+  next();
+});
 
 // --- Static: uploaded files ---
 // nosniff + жесткий Content-Disposition и CSP sandbox: даже если в /uploads
@@ -309,6 +360,9 @@ const apiMounts = [
   ['/listings', listingMediaRoutes],
   ['/profiles', profilesRoutes],
   ['/favorites', favoritesRoutes],
+  ['/saved-searches', savedSearchesRoutes],
+  ['/ai', aiRoutes],
+  ['/seo-landings', seoLandingsRoutes],
   ['/conversations', chatsRoutes],
   ['/notifications', notificationsRoutes],
   ['/companies', companiesRoutes],
@@ -332,6 +386,8 @@ const apiMounts = [
   ['/promos', promosRoutes],
   ['/services', userServicesRoutes],
   ['/operator', operatorRoutes],
+  ['/support', supportRoutes],
+  ['/admin-requests', adminRequestsRoutes],
   ['/push', pushRoutes],
   ['/auto-replies', autoRepliesRoutes],
   ['/export', exportRoutes],
@@ -403,19 +459,20 @@ app.get('/api/health', async (req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
+    // Детали ошибки БД (хост, SQL, порт) остаются в логе, а не в ответе.
+    console.error('[health] db check failed:', err.message);
     res.status(503).json({
       status: 'degraded',
       version: APP_VERSION,
       db: 'down',
-      error: err.message,
     });
   }
 });
 
-// MAX Bot — отключён, не работает
-// initMaxBot().catch((err) =>
-//   console.error('[max-bot] init failed:', err.message)
-// );
+// MAX Bot (long polling)
+initMaxBot().catch((err) =>
+  console.error('[max-bot] init failed:', err.message)
+);
 
 // --- UniBoard 5 mobile app compatibility API ---
 // Mounted AFTER every native okiok router (so okiok's own /api/* endpoints win)
@@ -549,7 +606,8 @@ if (fs.existsSync(distPath)) {
       let html = applyMeta(readIndexTemplate(), meta);
       // Поддомен магазина: сообщаем SPA, какую витрину открыть на '/'.
       if (meta.shopSlug) {
-        const boot = `<script>window.__OK_SHOP_SLUG__=${JSON.stringify(String(meta.shopSlug))};</script>`;
+        // `<` экранируем: JSON.stringify не защищает от `</script>` внутри slug.
+        const boot = `<script>window.__OK_SHOP_SLUG__=${JSON.stringify(String(meta.shopSlug)).replace(/</g, '\\u003c')};</script>`;
         html = html.replace('</head>', `${boot}\n  </head>`);
       }
       res.status(meta.status === 404 ? 404 : 200);
@@ -686,6 +744,8 @@ birthdayTimer.unref();
 
 // Истечение платных услуг и сброс просроченных boost-флагов.
 const stopExpiryTimer = startExpiryTimer();
+// Удаление профилей, запрошенных более 30 дней назад.
+startProfileDeletionTimer();
 setTimeout(runBirthdayBonuses, 30 * 1000);
 
 // Жизненный цикл личных шопсов: напоминание за 3 дня до конца срока
@@ -696,6 +756,38 @@ const SHOP_LIFECYCLE_INTERVAL = 60 * 60 * 1000;
 const shopLifecycleTimer = setInterval(runShopLifecycle, SHOP_LIFECYCLE_INTERVAL);
 shopLifecycleTimer.unref();
 setTimeout(runShopLifecycle, 45 * 1000);
+
+// --- Реестр фоновых задач для админки («Планировщик») ---------------------
+// Таймеры остаются здесь; реестр только позволяет посмотреть состояние
+// и запустить задачу вручную из панели.
+registerCronJob({
+  id: 'expiry',
+  title: 'Истечение услуг и сброс бустов',
+  description: 'Просроченные заказы → expired, сброс boost-флагов объявлений и магазинов.',
+  intervalMs: 60 * 60 * 1000,
+  run: expireNow,
+});
+registerCronJob({
+  id: 'birthday-bonuses',
+  title: 'Бонусы ко дню рождения',
+  description: 'Поздравления и бонусы именинникам, раз в сутки.',
+  intervalMs: BIRTHDAY_CRON_INTERVAL,
+  run: runBirthdayBonuses,
+});
+registerCronJob({
+  id: 'shop-lifecycle',
+  title: 'Жизненный цикл шопсов',
+  description: 'Напоминания и удаление просроченных личных шопсов вместе с товарами.',
+  intervalMs: SHOP_LIFECYCLE_INTERVAL,
+  run: runShopLifecycle,
+});
+registerCronJob({
+  id: 'profile-deletion',
+  title: 'Удаление профилей',
+  description: 'Удаляет или обезличивает профили, запрошенные более 30 дней назад.',
+  intervalMs: 60 * 60 * 1000,
+  run: () => processPendingDeletions(),
+});
 
 const server = createServer(app);
 const wss = initWebSocket(server);

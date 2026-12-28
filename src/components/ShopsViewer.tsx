@@ -1,25 +1,40 @@
-
-import { getErrorMessage } from '@/lib/utils';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
-  X, Heart, MessageCircle, Share2, Volume2, VolumeX,
-  Send, ShoppingBag, BadgeCheck, ChevronUp, ChevronDown, Play, Eye,
-  MessageSquare, ArrowLeft, SlidersHorizontal, MapPin, Tag,
+  ArrowLeft,
+  BadgeCheck,
+  ChevronUp,
+  Eye,
+  Loader2,
+  ShoppingBag,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '@/lib/auth';
 import {
-  toggleStoryLike, getStoryReplies, sendStoryReply,
-  subscribeCompany, unsubscribeCompany, startProductConversation,
-  fetchCategories, fetchGeography, flattenCities,
+  toggleStoryLike,
+  subscribeCompany,
+  unsubscribeCompany,
+  subscribeUser,
+  unsubscribeUser,
+  startProductConversation,
+  incrementStoryViews,
+  incrementUserStoryViews,
 } from '@/lib/api';
 import { navigate } from '@/lib/router';
-import { cn, formatPrice } from '@/lib/utils';
+import { cn, formatCount, formatPrice, getErrorMessage } from '@/lib/utils';
 import { toast } from '@/components/Toast';
-import { ReportButton } from '@/components/ReportButton';
-import type { ShopFeedItem, Category } from '@/lib/types';
+import type { ShopFeedItem } from '@/lib/types';
 import type { ShopsFeedTab } from '@/lib/api';
-import { TOUCH_TARGET } from '@/constants';
+import { ShopSlide } from '@/components/shops/ShopSlide';
+import { ShopsRail } from '@/components/shops/ShopsRail';
+import { ShopCommentsSheet } from '@/components/shops/ShopCommentsSheet';
+import { ShopProductSheet } from '@/components/shops/ShopProductSheet';
+import { ShopFiltersSheet } from '@/components/shops/ShopFiltersSheet';
+
+const SOUND_KEY = 'okiok_shops_sound';
+const HINT_KEY = 'okiok_shops_hint_seen';
+
+type Sheet = 'comments' | 'product' | 'filters' | null;
 
 interface ShopsViewerProps {
   items: ShopFeedItem[];
@@ -28,6 +43,13 @@ interface ShopsViewerProps {
   onUpdate: (items: ShopFeedItem[]) => void;
   startId?: string | null;
   onBack: () => void;
+  loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  error: boolean;
+  onLoadMore: () => void;
+  onReload: () => void;
+  ensureItem: (id: string) => Promise<boolean>;
   /** Фильтры ленты. */
   city: string;
   setCity: (city: string) => void;
@@ -37,18 +59,10 @@ interface ShopsViewerProps {
   resetFilters: () => void;
 }
 
-interface Reply {
-  id: string;
-  user_name?: string;
-  avatar?: string;
-  message: string;
-}
-
 /**
- * Лента шопсов — вертикальный просмотр в духе референса eClassify:
- * видео по центру на тёмном фоне, сверху «Для вас | Подписки», справа
- * рейл действий (лайк, чат, поделиться, звук), слева внизу автор с кнопкой
- * «Подписаться», под видео — карточка товара.
+ * Полноэкранная лента шопсов в стиле TikTok / YouTube Shorts / VK Клипов:
+ * вертикальный снап-скролл, автоплей активного видео, рейл действий справа,
+ * шторка комментариев, карточка товара из видео и бесконечная догрузка.
  */
 export function ShopsViewer({
   items,
@@ -57,6 +71,13 @@ export function ShopsViewer({
   onUpdate,
   startId,
   onBack,
+  loading,
+  loadingMore,
+  hasMore,
+  error,
+  onLoadMore,
+  onReload,
+  ensureItem,
   city,
   setCity,
   categoryId,
@@ -66,167 +87,293 @@ export function ShopsViewer({
 }: ShopsViewerProps) {
   const { user } = useAuth();
   const containerRef = useRef<HTMLDivElement>(null);
+  const phoneRef = useRef<HTMLDivElement>(null);
+  const captionRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef(new Map<string, HTMLVideoElement>());
 
-  const [active, setActive] = useState(() => {
-    const idx = items.findIndex((i) => i.id === startId);
-    return idx >= 0 ? idx : 0;
+  const [active, setActive] = useState(0);
+  // Реальные размеры «телефона» и подписи: рейл привязывается к подписи и
+  // масштабируется, если не влезает по высоте (короткие окна десктопа).
+  const [phoneH, setPhoneH] = useState(0);
+  const [captionH, setCaptionH] = useState(0);
+  const [muted, setMuted] = useState(() => {
+    try {
+      return localStorage.getItem(SOUND_KEY) !== '1';
+    } catch {
+      return true;
+    }
   });
-  const [muted, setMuted] = useState(true);
   const [playing, setPlaying] = useState(true);
-  const [showComments, setShowComments] = useState(false);
-  const [replies, setReplies] = useState<Reply[]>([]);
-  const [replyText, setReplyText] = useState('');
-  const [loadingReplies, setLoadingReplies] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [showFilters, setShowFilters] = useState(false);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [cities, setCities] = useState<{ id: string; name: string }[]>([]);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [showHint, setShowHint] = useState(false);
 
-  // Справочники для фильтров — грузим один раз при открытии панели.
+  const activeItem = items[active];
+
+  // Меряем «телефон» и нижнюю подпись; ResizeObserver ловит смену слайда,
+  // раскрытие длинного текста и карточку товара.
   useEffect(() => {
-    if (!showFilters) return;
-    fetchCategories().then(setCategories).catch(() => {});
-    fetchGeography()
-      .then((regions) => setCities(flattenCities(regions)))
-      .catch(() => {});
-  }, [showFilters]);
+    const el = phoneRef.current;
+    if (!el) return;
+    const update = () => setPhoneH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  const item = items[active];
-  const isVideo = item?.media_type === 'video';
+  useEffect(() => {
+    const el = captionRef.current;
+    if (!el) return;
+    const update = () => setCaptionH(el.offsetHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeItem?.id]);
 
-  // Скролл → активный слайд. Снап сам держит позицию, здесь только индекс.
+  // Блокируем прокрутку страницы под лентой.
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, []);
+
+  const scrollTo = useCallback((idx: number, behavior: ScrollBehavior = 'smooth') => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: idx * el.clientHeight, behavior });
+  }, []);
+
   const handleScroll = useCallback(() => {
     const el = containerRef.current;
     if (!el || el.clientHeight === 0) return;
     const idx = Math.round(el.scrollTop / el.clientHeight);
-    if (idx !== active) setActive(idx);
-  }, [active]);
-
-  const scrollTo = useCallback((idx: number) => {
-    const el = containerRef.current;
-    if (!el) return;
-    el.scrollTo({ top: idx * el.clientHeight, behavior: 'smooth' });
+    setActive((prev) => (prev === idx ? prev : idx));
   }, []);
 
-  // Автовоспроизведение видео активного слайда, остальные на паузе.
+  // Автовоспроизведение активного слайда, остальные — на паузу.
   useEffect(() => {
-    if (!item) return;
-    const activeId = item.id;
+    const current = items[active];
+    if (!current) return;
     let cancelled = false;
     videoRefs.current.forEach((v, id) => {
-      if (id === activeId) {
-        v.muted = muted;
-        if (playing) {
-          // Retry может выстрелить уже после смены слайда — гасим его,
-          // иначе неактивный ролик снова запускался бы поверх текущего.
-          v.play().catch(() => {
-            setTimeout(() => { if (!cancelled) v.play().catch(() => {}); }, 120);
-          });
-        } else {
-          v.pause();
-        }
-      } else {
+      if (id !== current.id) {
         v.pause();
         v.currentTime = 0;
+        return;
+      }
+      if (!playing) {
+        v.pause();
+        return;
+      }
+      const attempt = v.play();
+      if (attempt && typeof attempt.catch === 'function') {
+        attempt.catch(() => {
+          if (cancelled) return;
+          // Браузер запретил звук — уходим в беззвучный автоплей.
+          if (!v.muted) {
+            setMuted(true);
+          } else {
+            window.setTimeout(() => {
+              if (!cancelled) v.play().catch(() => {});
+            }, 150);
+          }
+        });
       }
     });
-    return () => { cancelled = true; };
-  }, [active, muted, playing, item]);
+    return () => {
+      cancelled = true;
+    };
+  }, [active, playing, muted, items]);
 
-  // При смене слайда закрываем ответы и чистим черновик: панель ответов
-  // принадлежит конкретному шопсу и не должна показывать чужие комментарии.
+  // При смене слайда закрываем шторки: они принадлежат конкретному шопсу.
   useEffect(() => {
-    setShowComments(false);
-    setReplies([]);
-    setReplyText('');
+    setSheet(null);
   }, [active]);
 
-  // Deep-link /#/shops?story=<id>: после асинхронной загрузки ленты
-  // прокручиваем к нужному шопсу один раз (иначе active оставался 0).
+  // Догрузка, когда пользователь подошёл к концу ленты.
+  useEffect(() => {
+    if (loading || !hasMore || loadingMore) return;
+    if (items.length > 0 && active >= items.length - 3) onLoadMore();
+  }, [active, items.length, hasMore, loadingMore, loading, onLoadMore]);
+
+  // Лента стала короче (сменили фильтр) — держим индекс в пределах.
+  useEffect(() => {
+    if (items.length === 0) {
+      setActive(0);
+      return;
+    }
+    if (active > items.length - 1) {
+      const next = items.length - 1;
+      setActive(next);
+      requestAnimationFrame(() => scrollTo(next, 'auto'));
+    }
+  }, [items.length, active, scrollTo]);
+
+  // Deep-link /shops?story=<id>: догружаем страницы, пока не найдём нужный.
+  useEffect(() => {
+    if (!startId || loading) return;
+    if (items.some((i) => i.id === startId)) return;
+    void ensureItem(startId);
+  }, [startId, items, loading, ensureItem]);
+
   const resolvedStart = useRef(false);
   useEffect(() => {
-    if (resolvedStart.current || !startId || items.length === 0) return;
+    if (!startId || resolvedStart.current || items.length === 0) return;
     const idx = items.findIndex((i) => i.id === startId);
-    if (idx >= 0) {
-      resolvedStart.current = true;
-      setActive(idx);
-      requestAnimationFrame(() => scrollTo(idx));
-    }
+    if (idx < 0) return;
+    resolvedStart.current = true;
+    setActive(idx);
+    requestAnimationFrame(() => scrollTo(idx, 'auto'));
   }, [startId, items, scrollTo]);
 
+  // Переключение вкладки — возвращаемся к началу ленты.
+  const firstTabRender = useRef(true);
   useEffect(() => {
-    setShowComments(false);
-    setReplyText('');
-    setMuted(true);
+    if (firstTabRender.current) {
+      firstTabRender.current = false;
+      return;
+    }
+    setActive(0);
+    setSheet(null);
     setPlaying(true);
+    const el = containerRef.current;
+    if (el) el.scrollTo({ top: 0 });
   }, [activeTab]);
 
+  // Просмотры: считаем один раз на шопс за сессию, спустя секунду показа.
+  const viewed = useRef(new Set<string>());
   useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      const t = e.target as HTMLElement | null;
-      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
-      if (typing) return;
-      if (e.key === 'Escape') onBack();
-      if (e.key === 'ArrowDown') { e.preventDefault(); scrollTo(Math.min(active + 1, items.length - 1)); }
-      if (e.key === 'ArrowUp') { e.preventDefault(); scrollTo(Math.max(active - 1, 0)); }
+    if (!activeItem) return;
+    const id = activeItem.id;
+    const kind = activeItem.kind;
+    const timer = window.setTimeout(() => {
+      if (viewed.current.has(id)) return;
+      viewed.current.add(id);
+      // Оба эндпоинта /views теперь принимают и анонимов (optionalAuth), а
+      // авторизованным пишут уникальный просмотр в story_views.
+      const request = kind === 'company' ? incrementStoryViews(id) : incrementUserStoryViews(id);
+      request.catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [activeItem]);
+
+  // Подсказка про свайп — один раз за сессию.
+  useEffect(() => {
+    if (items.length < 2) return;
+    let seen = false;
+    try {
+      seen = sessionStorage.getItem(HINT_KEY) === '1';
+    } catch {
+      seen = false;
     }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [active, items.length, onBack, scrollTo]);
+    if (seen) return;
+    setShowHint(true);
+    const timer = window.setTimeout(() => {
+      setShowHint(false);
+      try {
+        sessionStorage.setItem(HINT_KEY, '1');
+      } catch {
+        /* приватный режим */
+      }
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [items.length]);
 
-  function patchItem(id: string, patch: Partial<ShopFeedItem>) {
-    onUpdate(items.map((i) => (i.id === id ? { ...i, ...patch } : i)));
-  }
+  const toggleMute = useCallback(() => {
+    const next = !muted;
+    // muted у <video> нельзя надёжно переключать только через React-проп:
+    // на мобильных браузерах он остаётся прежним. Меняем свойство напрямую
+    // в обработчике жеста (иначе браузер не разрешит звук).
+    const current = items[active];
+    const video = current ? videoRefs.current.get(current.id) : null;
+    if (video) {
+      video.muted = next;
+      if (!next) {
+        video.volume = 1;
+        video.play().catch(() => {
+          // Браузер всё равно запретил звук — возвращаем беззвучный режим.
+          video.muted = true;
+          setMuted(true);
+        });
+      }
+    }
+    setMuted(next);
+    try {
+      localStorage.setItem(SOUND_KEY, next ? '0' : '1');
+    } catch {
+      /* приватный режим */
+    }
+  }, [active, items, muted]);
 
-  async function handleLike() {
-    if (!user || !item) return;
-    const wasLiked = item.likes.liked;
-    const prevCount = item.likes.count;
-    patchItem(item.id, {
+  const patchItem = useCallback(
+    (id: string, patch: Partial<ShopFeedItem>) => {
+      onUpdate(items.map((i) => (i.id === id ? { ...i, ...patch } : i)));
+    },
+    [items, onUpdate]
+  );
+
+  const handleLike = useCallback(async () => {
+    if (!user) {
+      toast.error('Войдите, чтобы оценивать шопсы');
+      return;
+    }
+    if (!activeItem) return;
+    const wasLiked = activeItem.likes.liked;
+    const prevCount = activeItem.likes.count;
+    patchItem(activeItem.id, {
       likes: { count: Math.max(0, prevCount + (wasLiked ? -1 : 1)), liked: !wasLiked },
     });
     try {
-      const type = item.kind === 'user' ? 'user' : 'company';
-      const res = await toggleStoryLike(type, item.id);
-      patchItem(item.id, {
+      const type = activeItem.kind === 'user' ? 'user' : 'company';
+      const res = await toggleStoryLike(type, activeItem.id);
+      patchItem(activeItem.id, {
         likes: { count: Math.max(0, prevCount + (res.liked ? 1 : -1)), liked: res.liked },
       });
     } catch {
-      patchItem(item.id, { likes: { count: prevCount, liked: wasLiked } });
+      patchItem(activeItem.id, { likes: { count: prevCount, liked: wasLiked } });
     }
-  }
+  }, [user, activeItem, patchItem]);
 
-  async function handleFollow() {
-    if (!user || !item || item.subscribed === null) return;
-    const next = !item.subscribed;
-    patchItem(item.id, { subscribed: next });
+  const handleDoubleTapLike = useCallback(() => {
+    if (!activeItem) return;
+    if (!user) {
+      toast.error('Войдите, чтобы оценивать шопсы');
+      return;
+    }
+    if (!activeItem.likes.liked) void handleLike();
+  }, [activeItem, user, handleLike]);
+
+  const handleFollow = useCallback(async () => {
+    if (!activeItem || activeItem.subscribed === null) return;
+    if (!user) {
+      toast.error('Войдите, чтобы подписываться');
+      return;
+    }
+    const next = !activeItem.subscribed;
+    patchItem(activeItem.id, { subscribed: next });
     try {
-      if (next) await subscribeCompany(item.owner.id);
-      else await unsubscribeCompany(item.owner.id);
+      if (activeItem.kind === 'company') {
+        if (next) await subscribeCompany(activeItem.owner.id);
+        else await unsubscribeCompany(activeItem.owner.id);
+      } else if (next) {
+        await subscribeUser(activeItem.owner.id);
+      } else {
+        await unsubscribeUser(activeItem.owner.id);
+      }
     } catch {
-      patchItem(item.id, { subscribed: !next });
+      patchItem(activeItem.id, { subscribed: !next });
     }
-  }
+  }, [user, activeItem, patchItem]);
 
-  async function handleMessageSeller() {
-    if (!user || !item?.product) return;
-    if (item.owner.user_id === user.id) return;
-    try {
-      const convId = await startProductConversation(item.product.id, item.owner.user_id);
-      navigate(`/messages/${convId}`);
-    } catch (e) {
-      toast.error(getErrorMessage(e, 'Не удалось открыть чат'));
-    }
-  }
-
-  async function handleShare() {
-    if (!item) return;
-    // History API: обычный URL вида /shops?story=… открывается напрямую.
-    const url = `${window.location.origin}/shops?story=${item.id}`;
+  const handleShare = useCallback(async () => {
+    if (!activeItem) return;
+    const url = `${window.location.origin}/shops?story=${activeItem.id}`;
     try {
       if (navigator.share) {
-        await navigator.share({ title: item.caption || 'Шопс', url });
+        await navigator.share({ title: activeItem.caption || 'Шопс', url });
         return;
       }
       await navigator.clipboard.writeText(url);
@@ -234,472 +381,387 @@ export function ShopsViewer({
     } catch {
       /* пользователь отменил системный шаринг */
     }
-  }
+  }, [activeItem]);
 
-  async function openComments() {
-    if (!item) return;
-    setShowComments(true);
-    setLoadingReplies(true);
+  const handleMessageSeller = useCallback(async () => {
+    if (!activeItem?.product) return;
+    if (activeItem.owner.user_id === user?.id) return;
     try {
-      const type = item.kind === 'user' ? 'user' : 'company';
-      const data = await getStoryReplies(type, item.id);
-      setReplies(((data ?? []) as unknown as Reply[]));
-    } catch {
-      setReplies([]);
-    } finally {
-      setLoadingReplies(false);
+      const convId = await startProductConversation(activeItem.product.id, activeItem.owner.user_id);
+      navigate(`/messages/${convId}`);
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось открыть чат'));
     }
-  }
+  }, [activeItem, user]);
 
-  async function handleSendReply() {
-    if (!user || !item || !replyText.trim() || sending) return;
-    setSending(true);
-    try {
-      const type = item.kind === 'user' ? 'user' : 'company';
-      const res = await sendStoryReply(type, item.id, replyText.trim());
-      setReplies((prev) => [...prev, { ...res.reply, user_name: user.name ?? 'Вы', avatar: '' }]);
-      setReplyText('');
-      patchItem(item.id, { replies_count: item.replies_count + 1 });
-    } catch {
-      toast.error('Не удалось отправить ответ');
-    } finally {
-      setSending(false);
+  const openAuthor = useCallback(() => {
+    if (!activeItem) return;
+    if (activeItem.kind === 'company' && activeItem.owner.slug) {
+      navigate(`/company/${activeItem.owner.slug}`);
+    } else if (activeItem.kind === 'user') {
+      navigate(`/store/${activeItem.owner.user_id}`);
     }
-  }
+  }, [activeItem]);
 
-  if (items.length === 0) {
-    return (
-      <div className="ok-shops-viewer fixed inset-0 z-[100] flex flex-col items-center justify-center gap-4 bg-ink-950/95 text-center backdrop-blur-xl">
-        <p className="text-cream-100/60">Пока нет активных шопсов</p>
-        <button onClick={onBack} className="btn-primary">Закрыть</button>
-      </div>
-    );
-  }
+  // Клавиатура: пробел — пауза, стрелки — навигация, M — звук, Esc — назад.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const t = e.target as HTMLElement | null;
+      const typing =
+        !!t &&
+        (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+      if (typing) return;
+      if (e.key === 'Escape') {
+        if (sheet) setSheet(null);
+        else onBack();
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        scrollTo(Math.min(active + 1, items.length - 1));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        scrollTo(Math.max(active - 1, 0));
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (e.key === 'm' || e.key === 'M' || e.key === 'ь') {
+        toggleMute();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, items.length, onBack, scrollTo, sheet, toggleMute]);
+
+  const isOwn = !!activeItem && activeItem.owner.user_id === user?.id;
+  const canMessage = !!activeItem?.product && !isOwn && !activeItem?.is_out_of_stock;
+  const captionLong = (activeItem?.caption?.length ?? 0) > 90;
+  const [captionOpen, setCaptionOpen] = useState(false);
+  useEffect(() => setCaptionOpen(false), [active]);
+
+  const filtersActive = Boolean(city || categoryId);
+
+  const empty = useMemo(() => !loading && !error && items.length === 0, [loading, error, items.length]);
 
   return (
-    <div className="ok-shops-viewer fixed inset-0 z-[100] flex flex-col bg-ink-950">
-      {/* Верхняя панель: назад + вкладки по центру + фильтры */}
-      <div className="absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent p-3 pb-10">
-        <button
-          onClick={onBack}
-          aria-label="Назад"
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-cream-50 backdrop-blur-md transition-colors hover:bg-black/60"
-        >
-          <ArrowLeft size={22} />
-        </button>
-        {/* Вкладки центрируем абсолютно: иначе фильтр справа сдвигал их влево. */}
-        <div className="absolute left-1/2 top-3 flex h-10 -translate-x-1/2 items-center gap-5">
-          {([
-            { key: 'foryou', label: 'Для вас' },
-            { key: 'following', label: 'Подписки' },
-          ] as const).map((t) => (
-            <button
-              key={t.key}
-              onClick={() => onTabChange(t.key)}
-              className={cn(
-                'font-display text-base transition-colors drop-shadow-[0_1px_3px_rgba(0,0,0,0.8)]',
-                activeTab === t.key ? 'text-cream-50' : 'text-cream-100/70 hover:text-cream-50'
-              )}
-            >
-              {t.label}
-              {activeTab === t.key && (
-                <span className="mx-auto mt-0.5 block h-0.5 w-6 rounded-full bg-gold-400" />
-              )}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          {(city || categoryId) && (
-            <span className="flex h-2 w-2 rounded-full bg-gold-400" title="Фильтры активны" />
-          )}
-          <button
-            onClick={() => setShowFilters((v) => !v)}
-            aria-label="Фильтры"
-            className={cn(
-              'flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md transition-colors',
-              showFilters || city || categoryId
-                ? 'bg-gold-500 text-ink-950'
-                : 'bg-black/40 text-cream-50 hover:bg-black/60'
-            )}
-          >
-            <SlidersHorizontal size={20} />
-          </button>
-        </div>
+    <div className="ok-shops-viewer fixed inset-0 z-[100] flex flex-col bg-black">
+      {/* Мягкое свечение на десктопе — чтобы «телефон» не висел в пустоте. */}
+      <div aria-hidden className="pointer-events-none absolute inset-0 hidden md:block">
+        <div className="absolute left-1/2 top-1/2 h-[70vh] w-[70vh] -translate-x-1/2 -translate-y-1/2 rounded-full bg-gold-400/10 blur-[130px]" />
+        <div className="absolute bottom-0 right-0 h-[40vh] w-[40vh] rounded-full bg-coral-400/10 blur-[120px]" />
       </div>
 
-      {/* Панель фильтров: город + категория товара */}
-      <AnimatePresence>
-        {showFilters && (
-          <motion.div
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            transition={{ duration: 0.2 }}
-            className="absolute inset-x-0 top-16 z-30 mx-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl border border-white/10 bg-ink-950/95 p-4 shadow-2xl backdrop-blur-xl"
+      <div className="relative z-10 flex h-full w-full items-center justify-center md:px-6 md:py-6">
+        <div
+          ref={phoneRef}
+          className="relative h-full w-full overflow-hidden bg-black md:h-[calc(100dvh-3rem)] md:w-auto md:aspect-[9/16] md:rounded-[28px] md:shadow-[0_30px_90px_-25px_rgba(0,0,0,0.9)] md:ring-1 md:ring-white/10"
+        >
+          {/* Лента */}
+          <div
+            ref={containerRef}
+            onScroll={handleScroll}
+            className="h-full w-full snap-y snap-mandatory overflow-y-auto overscroll-contain"
+            style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' } as React.CSSProperties}
           >
-            <div className="mb-3 flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-sm font-semibold text-cream-50">
-                <SlidersHorizontal size={15} /> Фильтры
-              </span>
-              <button
-                onClick={() => { resetFilters(); setShowFilters(false); }}
-                className="text-xs text-cream-100/60 hover:text-cream-50"
-              >
-                Сбросить
+            {items.map((story, idx) => (
+              <ShopSlide
+                key={story.id}
+                item={story}
+                active={idx === active}
+                muted={muted}
+                playing={playing}
+                onTogglePlay={() => setPlaying((p) => !p)}
+                onDoubleTapLike={handleDoubleTapLike}
+                onUnmute={() => setMuted(false)}
+                videoRefs={videoRefs}
+              />
+            ))}
+          </div>
+
+          {/* Верхняя панель: назад, вкладки, фильтры */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-start justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Назад"
+              className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-cream-50 backdrop-blur-md transition-colors hover:bg-black/60"
+            >
+              <ArrowLeft size={22} />
+            </button>
+
+            <div className="pointer-events-auto absolute left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] flex h-10 -translate-x-1/2 items-center gap-5">
+              {([
+                { key: 'foryou', label: 'Для вас' },
+                { key: 'following', label: 'Подписки' },
+              ] as const).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => onTabChange(t.key)}
+                  className={cn(
+                    'font-display text-[15px] transition-colors drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]',
+                    activeTab === t.key ? 'text-cream-50' : 'text-cream-100/65 hover:text-cream-50'
+                  )}
+                >
+                  {t.label}
+                  {activeTab === t.key && (
+                    <span className="mx-auto mt-1 block h-0.5 w-6 rounded-full bg-gold-400" />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSheet((s) => (s === 'filters' ? null : 'filters'))}
+              aria-label="Фильтры"
+              className={cn(
+                'pointer-events-auto relative flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md transition-colors',
+                sheet === 'filters' || filtersActive
+                  ? 'bg-gold-400 text-ink-950'
+                  : 'bg-black/40 text-cream-50 hover:bg-black/60'
+              )}
+            >
+              <SlidersHorizontal size={20} />
+              {filtersActive && (
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border border-ink-950 bg-cream-50" />
+              )}
+            </button>
+          </div>
+
+          {/* Состояния ленты */}
+          {loading && items.length === 0 && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-ink-950">
+              <Loader2 size={28} className="animate-spin text-gold-400" />
+              <p className="text-sm text-cream-100/60">Загружаем шопсы…</p>
+            </div>
+          )}
+
+          {error && items.length === 0 && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-ink-950 px-8 text-center">
+              <p className="text-sm text-cream-100/70">Не удалось загрузить ленту</p>
+              <button type="button" onClick={onReload} className="btn-primary">
+                Повторить
               </button>
             </div>
-
-            <div className="mb-3">
-              <label className="label flex items-center gap-1"><MapPin size={13} /> Город</label>
-              <select
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="input"
-              >
-                <option value="">Все города</option>
-                {cities.map((c) => (
-                  <option key={c.id} value={c.name}>{c.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="mb-4">
-              <label className="label flex items-center gap-1"><Tag size={13} /> Категория товара</label>
-              <select
-                value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
-                className="input"
-              >
-                <option value="">Все категории</option>
-                {categories
-                  .filter((c) => !c.parent_id && c.is_active)
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-              </select>
-              {categoryId && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {categories
-                    .filter((c) => c.parent_id === categoryId && c.is_active)
-                    .map((c) => (
-                      <button
-                        key={c.id}
-                        onClick={() => setCategoryId(c.id)}
-                        className="rounded-full border border-white/10 px-2.5 py-1 text-xs text-cream-100/70 transition-colors hover:border-gold-400/40 hover:text-gold-400"
-                      >
-                        {c.name}
-                      </button>
-                    ))}
-                </div>
-              )}
-            </div>
-
-            <button
-              onClick={() => { applyFilters(); setShowFilters(false); }}
-              className="btn-primary w-full"
-            >
-              Применить
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Лента: на телефоне видео на весь экран (как в TikTok), на десктопе — по центру */}
-      <div className="flex h-full justify-center">
-        <div
-          ref={containerRef}
-          onScroll={handleScroll}
-          className="h-full w-full snap-y snap-mandatory overflow-y-auto overscroll-contain md:max-w-[420px]"
-          style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' } as React.CSSProperties}
-        >
-          {items.map((story, idx) => (
-            <ShopSlide
-              key={story.id}
-              item={story}
-              active={idx === active}
-              videoRefs={videoRefs}
-              playing={playing}
-              onTogglePlay={() => setPlaying((p) => !p)}
-            />
-          ))}
-        </div>
-      </div>
-
-      {/* Стрелки навигации — на десктопе по правому краю, как в референсе */}
-      {active > 0 && (
-        <button
-          onClick={() => scrollTo(active - 1)}
-          aria-label="Предыдущий"
-          className="absolute right-4 top-[38%] z-30 hidden h-11 w-11 items-center justify-center rounded-full bg-white/10 text-cream-50 backdrop-blur-md transition hover:bg-white/20 md:flex"
-        >
-          <ChevronUp size={22} />
-        </button>
-      )}
-      {active < items.length - 1 && (
-        <button
-          onClick={() => scrollTo(active + 1)}
-          aria-label="Следующий"
-          className="absolute right-4 top-[55%] z-30 hidden h-11 w-11 items-center justify-center rounded-full bg-white/10 text-cream-50 backdrop-blur-md transition hover:bg-white/20 md:flex"
-        >
-          <ChevronDown size={22} />
-        </button>
-      )}
-
-      {/* Правая панель действий */}
-      {item && (
-        <div className="absolute bottom-40 right-3 z-30 flex flex-col items-center gap-5 md:bottom-44 md:right-8">
-          <button onClick={handleLike} aria-label="Нравится" className={cn(TOUCH_TARGET.className, 'flex w-12 flex-col items-center gap-1 text-cream-50 active:scale-90')}>
-            <motion.span
-              key={String(item.likes.liked)}
-              initial={{ scale: 0.6 }}
-              animate={{ scale: 1 }}
-              transition={{ type: 'spring', stiffness: 500, damping: 15 }}
-            >
-              <Heart
-                size={28}
-                className={cn(item.likes.liked ? 'fill-coral-400 text-coral-400' : 'text-cream-50')}
-              />
-            </motion.span>
-            <span className="text-xs text-cream-100/80">{item.likes.count}</span>
-          </button>
-
-          <button onClick={openComments} aria-label="Комментарии" className={cn(TOUCH_TARGET.className, 'flex w-12 flex-col items-center gap-1 text-cream-50 active:scale-90')}>
-            <MessageCircle size={26} />
-            <span className="text-xs text-cream-100/80">{item.replies_count}</span>
-          </button>
-
-          <button onClick={handleShare} aria-label="Поделиться" className={cn(TOUCH_TARGET.className, 'flex w-12 flex-col items-center gap-1 text-cream-50 active:scale-90')}>
-            <Share2 size={26} />
-          </button>
-
-          <ReportButton
-            targetType="story"
-            targetId={item.id}
-            label="Пожаловаться на шопс"
-            variant="rail"
-          />
-
-          {isVideo && (
-            <button
-              onClick={() => setMuted((m) => !m)}
-              aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-              className={cn(TOUCH_TARGET.className, 'flex w-12 flex-col items-center gap-1 text-cream-50 active:scale-90')}
-            >
-              {muted ? <VolumeX size={24} /> : <Volume2 size={24} />}
-            </button>
           )}
-        </div>
-      )}
 
-      {/* Автор + карточка товара — слева внизу */}
-      {item && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-4 p-4 pb-6">
-          <div className="min-w-0 flex-1">
-            <div className="mb-2 flex items-center gap-2.5">
-              <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-gradient-to-br from-gold-500 to-coral-400 p-[2px]">
-                <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-ink-900">
-                  {item.owner.avatar ? (
-                    <img src={item.owner.avatar} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    <span className="font-display text-sm text-gold-400">{(item.owner.name ?? '?')[0]}</span>
+          {empty && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-ink-950 px-8 text-center">
+              <ShoppingBag size={30} className="text-cream-100/30" />
+              <p className="text-sm text-cream-100/70">
+                {activeTab === 'following'
+                  ? user
+                    ? 'В подписках пока нет шопсов'
+                    : 'Войдите, чтобы видеть шопсы магазинов, на которые вы подписаны'
+                  : 'Пока нет активных шопсов'}
+              </p>
+              <button type="button" onClick={onBack} className="mt-1 rounded-full bg-white/10 px-5 py-2 text-sm font-semibold text-cream-50 hover:bg-white/15">
+                Закрыть
+              </button>
+            </div>
+          )}
+
+          {/* Правая панель действий */}
+          {activeItem && !sheet && !empty && (
+            <ShopsRail
+              item={activeItem}
+              muted={muted}
+              isOwn={isOwn}
+              onLike={handleLike}
+              onComments={() => setSheet('comments')}
+              onShare={handleShare}
+              onProduct={() => setSheet('product')}
+              onMessage={handleMessageSeller}
+              onMute={toggleMute}
+              onFollow={handleFollow}
+              onOpenAuthor={openAuthor}
+              bottomOffset={captionH + 16}
+              maxHeight={phoneH ? Math.max(0, phoneH - 72 - captionH - 16) : undefined}
+            />
+          )}
+
+          {/* Автор, подпись и карточка товара */}
+          {activeItem && !empty && (
+            <div
+              ref={captionRef}
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pr-20"
+            >
+              <div className="pointer-events-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openAuthor}
+                  className="flex min-w-0 items-center gap-1.5 text-left"
+                >
+                  <span className="truncate font-display text-[15px] font-semibold text-cream-50 drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)]">
+                    {activeItem.owner.name}
+                  </span>
+                  {activeItem.kind === 'company' && (
+                    <BadgeCheck size={14} className="shrink-0 text-gold-300" />
+                  )}
+                </button>
+                {activeItem.subscribed !== null && !isOwn && (
+                  <button
+                    type="button"
+                    onClick={handleFollow}
+                    className={cn(
+                      'shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                      activeItem.subscribed
+                        ? 'bg-white/12 text-cream-100/80'
+                        : 'bg-cream-50 text-ink-950 hover:bg-white'
+                    )}
+                  >
+                    {activeItem.subscribed ? 'Вы подписаны' : 'Подписаться'}
+                  </button>
+                )}
+              </div>
+
+              {activeItem.caption && (
+                <div className="mt-1.5">
+                  <p
+                    className={cn(
+                      'whitespace-pre-line break-words text-[13px] leading-snug text-cream-100/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.6)]',
+                      !captionOpen && 'line-clamp-2'
+                    )}
+                  >
+                    {activeItem.caption}
+                  </p>
+                  {captionLong && (
+                    <button
+                      type="button"
+                      onClick={() => setCaptionOpen((v) => !v)}
+                      className="mt-0.5 text-[11px] font-semibold text-cream-100/60 hover:text-cream-50"
+                    >
+                      {captionOpen ? 'свернуть' : 'ещё'}
+                    </button>
                   )}
                 </div>
-              </div>
-              <span className="flex items-center gap-1 truncate font-display text-sm text-cream-50">
-                {item.owner.name}
-                {item.kind === 'company' && <BadgeCheck size={13} className="shrink-0 text-gold-400" />}
-              </span>
-              {item.kind === 'company' && item.subscribed !== null && (
-                <button
-                  onClick={handleFollow}
-                  className={cn(
-                    'pointer-events-auto shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition-colors',
-                    item.subscribed
-                      ? 'bg-white/10 text-cream-100/80'
-                      : 'bg-cream-50 text-ink-950 hover:bg-white'
-                  )}
-                >
-                  {item.subscribed ? 'Вы подписаны' : 'Follow'}
-                </button>
               )}
-            </div>
 
-            {item.caption && (
-              <p className="mb-2 line-clamp-2 text-sm text-cream-100/90">{item.caption}</p>
-            )}
+              <div className="mt-1 flex items-center gap-3 text-[11px] text-cream-100/55">
+                <span className="flex items-center gap-1">
+                  <Eye size={12} /> {formatCount(activeItem.views)}
+                </span>
+                {activeItem.product && (
+                  <span className="flex items-center gap-1">
+                    <ShoppingBag size={12} /> товар в видео
+                  </span>
+                )}
+              </div>
 
-            {/* Карточка товара — видео и есть её витрина */}
-            {item.product && (
-              <div className="pointer-events-auto w-full max-w-[280px] overflow-hidden rounded-2xl border border-white/10 bg-black/60 backdrop-blur-md">
+              {activeItem.product && (
                 <button
-                  onClick={() => { navigate(`/product/${item.product!.slug}`); }}
-                  className="flex w-full items-center gap-2.5 p-2 text-left transition-colors hover:bg-white/5"
+                  type="button"
+                  onClick={() => setSheet('product')}
+                  className="pointer-events-auto mt-2 flex w-full max-w-[300px] items-center gap-2.5 rounded-2xl border border-white/15 bg-black/55 p-2 pr-3 text-left backdrop-blur-md transition-colors hover:bg-black/70"
                 >
-                  <div className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-white/5">
-                    {item.product.image ? (
-                      <img src={item.product.image} alt="" className="h-full w-full object-cover" />
+                  <span className="h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-white/5">
+                    {activeItem.product.image ? (
+                      <img src={activeItem.product.image} alt="" className="h-full w-full object-cover" />
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center text-cream-100/30">
-                        <ShoppingBag size={16} />
-                      </div>
-                    )}
-                  </div>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-medium text-cream-50">{item.product.title}</span>
-                    {/* Проданный товар: цену убираем, оставляем пометку.
-                        Цена нужна была, чтобы отметить товар «уже продан»,
-                        а торговаться с продавцом, у которого пусто, не с кем. */}
-                    {item.is_out_of_stock ? (
-                      <span className="block text-sm font-semibold text-cream-100/70">Нет в наличии</span>
-                    ) : (
-                      <span className="block text-sm font-semibold text-gold-400">{formatPrice(item.product.price)}</span>
+                      <span className="flex h-full w-full items-center justify-center text-cream-100/30">
+                        <ShoppingBag size={17} />
+                      </span>
                     )}
                   </span>
-                  <ShoppingBag size={16} className="shrink-0 text-cream-100/50" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] text-cream-100/75">
+                      {activeItem.product.title}
+                    </span>
+                    {activeItem.is_out_of_stock ? (
+                      <span className="block text-[13px] font-semibold text-cream-100/60">Нет в наличии</span>
+                    ) : (
+                      <span className="block text-[14px] font-bold text-gold-300">
+                        {formatPrice(activeItem.product.price)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-gold-400 px-3 py-1.5 text-[11px] font-semibold text-ink-950">
+                    Товар
+                  </span>
                 </button>
-                {/* Кнопку связи прячем у своего шопса и у проданного товара. */}
-                {item.owner.user_id !== user?.id && !item.is_out_of_stock && (
-                  <button
-                    onClick={handleMessageSeller}
-                    className="flex w-full items-center justify-center gap-1.5 border-t border-white/10 bg-gold-500/15 py-2 text-xs font-semibold text-gold-300 transition-colors hover:bg-gold-500/25"
-                  >
-                    <MessageSquare size={13} /> Написать продавцу
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Панель ответов */}
-      <AnimatePresence>
-        {showComments && item && (
-          <motion.div
-            initial={{ y: '100%' }}
-            animate={{ y: 0 }}
-            exit={{ y: '100%' }}
-            transition={{ type: 'spring', damping: 28, stiffness: 300 }}
-            className="absolute inset-x-0 bottom-0 z-40 max-h-[65%] rounded-t-3xl border-t border-white/10 bg-ink-950/95 backdrop-blur-xl"
-          >
-            <div className="p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <span className="text-sm font-semibold text-cream-50">Ответы ({item.replies_count})</span>
-                <button onClick={() => setShowComments(false)} aria-label="Закрыть" className="text-cream-100/60 hover:text-cream-50">
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
-                {loadingReplies ? (
-                  <p className="py-4 text-center text-sm text-cream-100/40">Загрузка…</p>
-                ) : replies.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-cream-100/40">Пока нет ответов</p>
-                ) : (
-                  replies.map((r) => (
-                    <div key={r.id} className="flex items-start gap-2">
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-ink-800">
-                        {r.avatar ? (
-                          <img src={r.avatar} alt="" className="h-full w-full object-cover" />
-                        ) : (
-                          <span className="text-xs text-gold-400">{(r.user_name ?? '?')[0]}</span>
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs font-medium text-gold-400">{r.user_name ?? 'Пользователь'}</span>
-                        <p className="text-sm text-cream-100/85">{r.message}</p>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {user ? (
-                <div className="mt-3 flex items-center gap-2">
-                  <input
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleSendReply(); }}
-                    placeholder="Ответить…"
-                    className="input flex-1"
-                  />
-                  <button
-                    onClick={handleSendReply}
-                    disabled={!replyText.trim() || sending}
-                    aria-label="Отправить"
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-gold-500 text-ink-950 transition hover:bg-gold-400 disabled:opacity-40"
-                  >
-                    <Send size={16} />
-                  </button>
-                </div>
-              ) : (
-                <p className="mt-3 text-center text-xs text-cream-100/40">
-                  <button onClick={() => { navigate('/signin'); }} className="text-gold-400 hover:underline">
-                    Войдите
-                  </button>
-                  , чтобы ответить
-                </p>
               )}
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
+          )}
 
-/** Один слайд ленты: видео на всю высоту снап-контейнера. */
-function ShopSlide({
-  item,
-  active,
-  videoRefs,
-  playing,
-  onTogglePlay,
-}: {
-  item: ShopFeedItem;
-  active: boolean;
-  videoRefs: React.MutableRefObject<Map<string, HTMLVideoElement>>;
-  playing: boolean;
-  onTogglePlay: () => void;
-}) {
-  const isVideo = item.media_type === 'video';
+          {/* Догрузка */}
+          {loadingMore && (
+            <div className="pointer-events-none absolute bottom-24 left-1/2 z-20 -translate-x-1/2">
+              <span className="flex items-center gap-1.5 rounded-full bg-black/50 px-3 py-1 text-[11px] text-cream-100/70 backdrop-blur">
+                <Loader2 size={12} className="animate-spin" /> ещё шопсы
+              </span>
+            </div>
+          )}
 
-  return (
-    <div className="relative h-full w-full snap-start overflow-hidden bg-ink-950">
-      {isVideo ? (
-        <video
-          src={item.media_url}
-          poster={item.cover_image || undefined}
-          ref={(el) => {
-            if (el) videoRefs.current.set(item.id, el);
-            else videoRefs.current.delete(item.id);
-          }}
-          autoPlay={active}
-          muted
-          loop
-          playsInline
-          preload={active ? 'auto' : 'none'}
-          className="h-full w-full object-cover"
-          onClick={onTogglePlay}
-        />
-      ) : (
-        <img src={item.media_url} alt={item.caption} className="h-full w-full object-cover" />
-      )}
+          {/* Подсказка про свайп */}
+          <AnimatePresence>
+            {showHint && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.35 }}
+                className="pointer-events-none absolute inset-x-0 top-[22%] z-30 flex flex-col items-center gap-1"
+              >
+                <ChevronUp size={22} className="animate-bounce text-cream-50/80" />
+                <span className="rounded-full bg-black/55 px-3 py-1 text-[11px] text-cream-50/90 backdrop-blur">
+                  Листайте вверх — следующий шопс
+                </span>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/60 to-transparent" />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-
-      {isVideo && active && !playing && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-black/50 backdrop-blur-sm">
-            <Play size={28} className="ml-1 text-cream-50" />
-          </div>
+          {/* Шторки внутри «телефона» */}
+          <AnimatePresence>
+            {sheet && (
+              <motion.button
+                key="backdrop"
+                type="button"
+                aria-label="Закрыть"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setSheet(null)}
+                className="absolute inset-0 z-40 cursor-default bg-black/45"
+              />
+            )}
+            {sheet === 'comments' && activeItem && (
+              <ShopCommentsSheet
+                key={`comments-${activeItem.id}`}
+                item={activeItem}
+                onClose={() => setSheet(null)}
+                onCountChange={(count) => patchItem(activeItem.id, { replies_count: count })}
+              />
+            )}
+            {sheet === 'product' && activeItem && (
+              <ShopProductSheet
+                key={`product-${activeItem.id}`}
+                item={activeItem}
+                canMessage={canMessage}
+                onMessage={handleMessageSeller}
+                onClose={() => setSheet(null)}
+              />
+            )}
+            {sheet === 'filters' && (
+              <ShopFiltersSheet
+                key="filters"
+                city={city}
+                setCity={setCity}
+                categoryId={categoryId}
+                setCategoryId={setCategoryId}
+                applyFilters={() => {
+                  applyFilters();
+                  setActive(0);
+                  const el = containerRef.current;
+                  if (el) el.scrollTo({ top: 0 });
+                }}
+                resetFilters={resetFilters}
+                onClose={() => setSheet(null)}
+              />
+            )}
+          </AnimatePresence>
         </div>
-      )}
-
-      <span className="absolute left-3 top-[4.5rem] z-10 flex items-center gap-1 text-[11px] text-cream-100/60">
-        <Eye size={12} /> {item.views}
-      </span>
+      </div>
     </div>
   );
 }

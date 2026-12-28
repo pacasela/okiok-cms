@@ -12,9 +12,9 @@ interface CompanyJoinPageProps {
 /**
  * Вступление в компанию по ссылке из приглашения.
  *
- * Ссылка вида /company/join/<code> приходит на email сотрудника.
+ * Ссылка вида /company/<id>/join/<code> (или /company/join/<code>).
  * Клик по ней — сразу вступление (если авторизован) и переход
- * в карточку компании. Без кода — 404.
+ * в кабинет компании. Без кода — 404.
  */
 export function CompanyJoinPage({ code }: CompanyJoinPageProps) {
   const [state, setState] = useState<'loading' | 'done' | 'error'>('loading');
@@ -52,8 +52,8 @@ export function CompanyJoinPage({ code }: CompanyJoinPageProps) {
             </div>
             <h1>Вы в компании!</h1>
             <p>{message}</p>
-            <button type="button" onClick={() => navigate('/dashboard')} className="btn btn-primary">
-              Перейти в кабинет
+            <button type="button" onClick={() => navigate('/dashboard/company')} className="btn btn-primary">
+              Перейти в кабинет компании
             </button>
           </>
         )}

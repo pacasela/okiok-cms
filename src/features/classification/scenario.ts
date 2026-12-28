@@ -27,20 +27,35 @@ export function stepsFromSchema(schema: CategorySchema | null): WizardStepDef[] 
   const steps = schema?.steps?.length
     ? schema.steps
     : ([
-        { id: 'category', kind: 'category', title: 'Категория', short: 'Раздел', hint: '' },
-        { id: 'photos', kind: 'photos', title: 'Фотографии', short: 'Фото', hint: '' },
-        { id: 'content', kind: 'content', title: 'Название и описание', short: 'Описание', hint: '' },
-        { id: 'details', kind: 'details', title: 'Характеристики и цена', short: 'Цена', hint: '' },
-        { id: 'contacts', kind: 'contacts', title: 'Город и контакты', short: 'Контакты', hint: '' },
-        { id: 'review', kind: 'review', title: 'Проверка', short: 'Публикация', hint: '' },
+        { id: 'content', kind: 'content', title: 'Название и описание', short: 'Описание', hint: 'Расскажите о товаре так, чтобы его было легко найти.' },
+        { id: 'category', kind: 'category', title: 'Категория', short: 'Раздел', hint: 'Выберите раздел — от него зависят параметры объявления.' },
+        { id: 'photos', kind: 'photos', title: 'Фотографии', short: 'Фото', hint: 'Добавьте фотографии и, при желании, видео.' },
+        { id: 'details', kind: 'details', title: 'Характеристики и цена', short: 'Цена', hint: 'Заполните параметры категории и укажите стоимость.' },
+        { id: 'contacts', kind: 'contacts', title: 'Город и контакты', short: 'Контакты', hint: 'Покупатели увидят ваш город и способ связи.' },
+        { id: 'review', kind: 'review', title: 'Проверка', short: 'Публикация', hint: 'Проверьте объявление перед отправкой на модерацию.' },
       ] as ScenarioStep[]);
-  return steps.map((step) => ({
+  return reorderContentFirst(steps).map((step) => ({
     id: step.id,
     label: step.title,
     short: step.short || step.title,
     hint: step.hint || '',
     Icon: STEP_ICONS[step.kind] ?? FileText,
   }));
+}
+
+/**
+ * Название и описание идут до выбора категории: категорию (и подкатегории)
+ * ИИ рекомендует уже по тексту объявления. Меняем только относительный
+ * порядок этих двух шагов, остальные не трогаем.
+ */
+export function reorderContentFirst<T extends { id: string }>(steps: T[]): T[] {
+  const contentIdx = steps.findIndex((s) => s.id === 'content');
+  const categoryIdx = steps.findIndex((s) => s.id === 'category');
+  if (contentIdx < 0 || categoryIdx < 0 || contentIdx < categoryIdx) return steps;
+  const next = [...steps];
+  const [content] = next.splice(contentIdx, 1);
+  next.splice(categoryIdx, 0, content);
+  return next;
 }
 
 /** Группы характеристик шага в порядке сценария. */

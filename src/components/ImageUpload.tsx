@@ -41,6 +41,8 @@ export function ImageUpload({ images, onChange, maxImages = 10 }: ImageUploadPro
         try {
           const formData = new FormData();
           formData.append('file', file);
+          // Фото объявлений сервер помечает водяным знаком okiok.ru.
+          formData.append('purpose', 'listing');
           const data = await apiRequest<{ url: string }>('POST', '/upload', {
             body: formData,
             token: getToken() ?? undefined,

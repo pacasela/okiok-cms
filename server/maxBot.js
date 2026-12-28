@@ -14,7 +14,9 @@
 
 import pool from './db.js';
 import https from 'node:https';
+import crypto from 'node:crypto';
 import { sendMaxMessageWithButtons, answerMaxCallback, getMaxBotInfo } from './max.js';
+import { uniqueSlug } from './utils/slugify.js';
 
 const MAX_API = 'https://platform-api2.max.ru';
 const maxAgent = new https.Agent({ rejectUnauthorized: false });
@@ -50,8 +52,9 @@ const PUBLISH_FLOW_TTL_MS = 30 * 60 * 1000;
 function genCode() {
   const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   let out = '';
+  // Код привязки аккаунта — одноразовый секрет, Math.random для него не годится.
   for (let i = 0; i < 6; i++) {
-    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    out += alphabet[crypto.randomInt(alphabet.length)];
   }
   return out;
 }
@@ -71,7 +74,7 @@ async function getBotSettings() {
       `SELECT max_bot_token, max_admin_chat_id FROM site_settings WHERE id = 1`
     );
     return {
-      token: rows[0]?.max_bot_token || '',
+      token: rows[0]?.max_bot_token || process.env.MAX_BOT_TOKEN || '',
       adminChatId: rows[0]?.max_admin_chat_id || '',
     };
   } catch {
@@ -382,18 +385,19 @@ async function handleCallback(callbackId, callbackData, userId, chatId) {
     case 'publish_price': {
       const flow = publishFlows.get(chatId);
       if (!flow) return;
-      flow.step = 'phone';
+      flow.step = 'category';
       flow.price = params[0] === 'skip' ? null : params[0];
-      await sendMaxMessageWithButtons(
-        chatId,
-        `Шаг 5: Введите *номер телефона* (или нажмите пропустить):`,
-        [
-          [
-            { type: 'callback', text: 'Пропустить', payload: 'publish_price:skip' },
-            { type: 'callback', text: '❌ Отмена', payload: 'cancel_publish' },
-          ],
-        ]
+      const { rows: cats } = await pool.query(
+        `SELECT name, slug FROM categories WHERE parent_id IS NULL ORDER BY name LIMIT 8`
       );
+      const catButtons = cats.map((c) => [
+        { type: 'callback', text: c.name, payload: `publish_cat:${c.slug}` },
+      ]);
+      catButtons.push([
+        { type: 'callback', text: 'Пропустить', payload: 'publish_cat:skip' },
+        { type: 'callback', text: '❌ Отмена', payload: 'cancel_publish' },
+      ]);
+      await sendMaxMessageWithButtons(chatId, `Шаг 3: Выберите категорию (можно пропустить):`, catButtons);
       break;
     }
 
@@ -401,19 +405,36 @@ async function handleCallback(callbackId, callbackData, userId, chatId) {
       const flow = publishFlows.get(chatId);
       if (!flow) return;
       try {
+        if (!flow.title || !String(flow.title).trim()) throw new Error('Не указано название');
+        const price = flow.price == null || flow.price === '' ? 0 : Number(flow.price);
+        if (!Number.isFinite(price) || price < 0) throw new Error('Некорректная цена');
+        // Как в приложении и вебе: создаём ЧЕРНОВИК. Категорию, параметры,
+        // фото и город пользователь завершает в редакторе, поэтому модерация
+        // и лимиты не обходятся.
+        const slug = await uniqueSlug(pool, 'listings', flow.title);
         const { rows } = await pool.query(
-          `INSERT INTO listings (profile_id, title, description, price, phone, category_id, status)
-           VALUES ($1, $2, $3, $4, $5, $6, 'active')
-           RETURNING id`,
-          [flow.profileId, flow.title, flow.description || '', flow.price, flow.phone, flow.categoryId]
+          `INSERT INTO listings
+             (title, slug, description, price, user_id, category_id, status, type)
+           VALUES ($1, $2, $3, $4, $5, $6, 'draft', 'regular')
+           RETURNING id, slug`,
+          [
+            String(flow.title).trim().slice(0, 200),
+            slug,
+            String(flow.description || '').slice(0, 10000),
+            price,
+            flow.profileId,
+            flow.categoryId || null,
+          ]
         );
         publishFlows.delete(chatId);
+        const site = (process.env.PUBLIC_SITE_URL || '').replace(/\/+$/, '');
+        const editUrl = `${site}/edit/${rows[0]?.id}`;
         await sendMaxMessageWithButtons(
           chatId,
-          `${MASCOT} Ура! Объявление *«${flow.title}»* опубликовано! 🎉\n\nТеперь его увидят все!`,
+          `${MASCOT} Черновик *«${flow.title}»* создан. ✅\n\nОсталось выбрать фото, город и параметры — откройте редактор и завершите публикацию.`,
           [
             [
-              { type: 'link', text: '📋 Посмотреть', url: `https://okiok.ru/listing/${rows[0]?.id}` },
+              { type: 'link', text: '📝 Открыть черновик', url: editUrl },
               { type: 'callback', text: '◀ В меню', payload: 'back' },
             ],
           ]
@@ -444,7 +465,12 @@ async function handleMaxMessage(update) {
     }
 
     const eventType = update.update_type;
-    console.log(`[max-bot] update: type=${eventType} chat_id=${update.chat_id} user=${update.user?.user_id}`);
+    const msg = update.message;
+    const senderId = msg?.sender?.user_id ?? update.user?.user_id ?? update.callback?.user?.user_id;
+    const recipientChatId = msg?.recipient?.chat_id ?? msg?.recipient?.user_id ?? update.chat_id;
+    console.log(
+      `[max-bot] update: type=${eventType} chat_id=${recipientChatId} user=${senderId} text=${String(msg?.body?.text ?? '').slice(0, 40)}`
+    );
 
     // bot_started — user started conversation
     if (eventType === 'bot_started' || eventType === 'bot_added') {
@@ -484,8 +510,8 @@ async function handleMaxMessage(update) {
     if (eventType === 'message_callback') {
       const callbackId = update.callback?.callback_id;
       const callbackData = update.callback?.payload;
-      const userId = update.user?.user_id;
-      const chatId = update.chat_id;
+      const userId = update.callback?.user?.user_id ?? update.message?.sender?.user_id ?? update.user?.user_id;
+      const chatId = update.message?.recipient?.chat_id ?? update.message?.recipient?.user_id ?? update.chat_id;
       if (!callbackId || !userId || !chatId) return;
       await handleCallback(callbackId, callbackData, userId, chatId);
       return;
@@ -498,13 +524,15 @@ async function handleMaxMessage(update) {
 
       const sender = message.sender;
       const recipient = message.recipient;
-      if (!sender?.user_id || !recipient?.chat_id) return;
+      // В диалогах MAX у recipient может быть только user_id (chat_id может отсутствовать).
+      const recipientChatId = recipient?.chat_id ?? recipient?.user_id;
+      if (!sender?.user_id || !recipientChatId) return;
 
       // Skip bot's own messages
       if (sender.is_bot) return;
 
       const userId = sender.user_id;
-      const chatId = recipient.chat_id;
+      const chatId = recipientChatId;
       const text = (message.body?.text || '').trim();
 
       // Handle publish flow state
@@ -755,3 +783,4 @@ export function createMaxLinkCode(profileId) {
 }
 
 export default { initMaxBot, startMaxBot, stopMaxBot, getMaxBotStatus, createMaxLinkCode };
+export { handleMaxMessage };

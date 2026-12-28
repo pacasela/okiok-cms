@@ -46,12 +46,9 @@ async function myAccess(user) {
 
 // Модерация форума: admin/operator из profiles.role либо обладатель
 // права forum.moderate (или '*') через гибкую систему ролей команды.
-async function requireModerator(req, res, next) {
-  if (!req.user) {
-    return res.status(401).json({ error: 'Требуется авторизация' });
-  }
-  if (req.user.role === 'admin' || req.user.role === 'operator') return next();
-
+async function isModerator(user) {
+  if (!user) return false;
+  if (user.role === 'admin' || user.role === 'operator') return true;
   const { rows } = await pool.query(
     `SELECT 1
        FROM team_members tm
@@ -59,12 +56,17 @@ async function requireModerator(req, res, next) {
       WHERE tm.user_id = $1
         AND (tr.slug = 'admin' OR tr.permissions ?| array['forum.moderate', '*'])
       LIMIT 1`,
-    [req.user.id]
+    [user.id]
   );
-  if (!rows.length) {
-    return res.status(403).json({ error: 'Недостаточно прав для модерации' });
+  return rows.length > 0;
+}
+
+async function requireModerator(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Требуется авторизация' });
   }
-  next();
+  if (await isModerator(req.user)) return next();
+  return res.status(403).json({ error: 'Недостаточно прав для модерации' });
 }
 
 // GET /api/forum/categories — активные разделы со счётчиками.
@@ -303,23 +305,56 @@ router.patch(
   })
 );
 
-// DELETE /api/forum/posts/:id — удаление ответа модератором.
+// PATCH /api/forum/posts/:id — редактирование своего ответа.
+router.patch(
+  '/posts/:id',
+  auth,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isUuid(id)) return res.status(404).json({ error: 'Пост не найден' });
+
+    const body = String((req.body || {}).body ?? '').trim();
+    if (body.length < 1 || body.length > 10000) {
+      return res.status(400).json({ error: 'Ответ должен содержать от 1 до 10000 символов' });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT id, author_id FROM forum_posts WHERE id = $1`,
+      [id]
+    );
+    const post = rows[0];
+    if (!post) return res.status(404).json({ error: 'Пост не найден' });
+    if (post.author_id !== req.user.id) {
+      return res.status(403).json({ error: 'Можно редактировать только свой ответ' });
+    }
+
+    const upd = await pool.query(
+      `UPDATE forum_posts SET body = $2, updated_at = now() WHERE id = $1 RETURNING *`,
+      [id, body]
+    );
+    res.json({ post: upd.rows[0] });
+  })
+);
+
+// DELETE /api/forum/posts/:id — автор удаляет свой ответ, модератор — любой.
 router.delete(
   '/posts/:id',
   auth,
-  asyncHandler(requireModerator),
   asyncHandler(async (req, res) => {
     const id = req.params.id;
     if (!isUuid(id)) return res.status(404).json({ error: 'Пост не найден' });
 
     const { rows } = await pool.query(
-      `SELECT id, is_first FROM forum_posts WHERE id = $1`,
+      `SELECT id, author_id, is_first FROM forum_posts WHERE id = $1`,
       [id]
     );
     const post = rows[0];
     if (!post) return res.status(404).json({ error: 'Пост не найден' });
     if (post.is_first) {
       return res.status(400).json({ error: 'Нельзя удалить первое сообщение темы' });
+    }
+    if (post.author_id !== req.user.id && !(await isModerator(req.user))) {
+      return res.status(403).json({ error: 'Недостаточно прав для удаления' });
     }
 
     await pool.query('DELETE FROM forum_posts WHERE id = $1', [id]);

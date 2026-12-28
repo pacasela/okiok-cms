@@ -107,12 +107,18 @@ export function safePaymentUrl(value: unknown): string | null {
 }
 
 /**
- * Вложения чата: внутренние '/uploads/...' или внешние http(s).
+ * Вложения чата: внутренние '/uploads/...', приватные
+ * '/api/conversations/attachments/<uuid>' или внешние http(s).
  * scheme != http(s) (data:, blob:, javascript:) отклоняется.
+ *
+ * Приватные вложения переписки отдаются только авторизованным маршрутом с
+ * проверкой участия в диалоге — раньше этот путь отбрасывался, и голосовые
+ * сообщения (у них нет текста) показывались пустым пузырём.
  */
 export function safeAttachmentUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const raw = value.trim();
   if (raw.startsWith('/uploads/') && !raw.startsWith('//')) return raw;
+  if (/^\/api\/conversations\/attachments\/[0-9a-f-]{36}$/i.test(raw)) return raw;
   return safeExternalUrl(raw, { allowHttp: true });
 }

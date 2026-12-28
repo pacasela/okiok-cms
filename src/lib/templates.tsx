@@ -99,7 +99,7 @@ const FALLBACK_CONFIG: TemplateRuntimeConfig = {
   engineVersion: '2.0.0',
   allowScripts: false,
   defaultTheme: 'light',
-  themes: ['light', 'graphite', 'slate'],
+  themes: ['light', 'graphite'],
   template: null,
   modules: [],
   scripts: [],

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Heart,
   MessageSquare,
-  MessagesSquare,
   LayoutDashboard,
   LogOut,
   User as UserIcon,
@@ -10,26 +9,26 @@ import {
   Sun,
   Moon,
   Building2,
-  ArrowRightLeft,
   Search,
   LayoutGrid,
   Plus,
   ChevronDown,
   ChevronRight,
-  FileText,
   Wallet,
   Bell,
   Headphones,
   Check,
   MapPin,
-  Settings,
+  Palette,
+  Tag,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { navigate, useRouter, getCurrentPath } from '@/lib/router';
-import { useTheme } from '@/lib/theme';
+import { useTheme, THEME_META } from '@/lib/theme';
 import { cn, formatPrice } from '@/lib/utils';
 import type { SiteSettings, Category } from '@/lib/types';
 import { useFavorites } from '@/hooks/useFavorites';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { CatalogDialog } from './CatalogDialog';
 import { CreateTypeModal } from './CreateTypeButton';
 import { MessagesButton } from './MessagesButton';
@@ -63,6 +62,9 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
   const { route } = useRouter();
 
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  // На мобильных меню профиля открывается снизу шторкой (удобнее выпадашки),
+  // на десктопе остаётся компактный поповер.
+  const isMobile = useMediaQuery('(max-width: 760px)');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [createTypeOpen, setCreateTypeOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
@@ -107,6 +109,22 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
+
+  // Мобильная шторка профиля: Escape закрывает, фон не прокручивается.
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    const lockScroll = isMobile;
+    const previousOverflow = document.body.style.overflow;
+    if (lockScroll) document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      if (lockScroll) document.body.style.overflow = previousOverflow;
+    };
+  }, [userMenuOpen, isMobile]);
 
   const siteName = settings?.site_name ?? 'OkiOk';
 
@@ -281,117 +299,128 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
             </button>
 
             {userMenuOpen && (
-              <div className="ok-profile-menu absolute right-0 top-full z-30 mt-3 max-h-[calc(100vh-6rem)] w-[280px] overflow-y-auto rounded-[20px] border border-[var(--outline)] bg-[var(--surface)] shadow-[var(--shadow)] animate-scale-in">
+              <>
+                {isMobile && (
+                  // Затемнение под мобильной шторкой: тап закрывает меню.
+                  <div
+                    className="ok-profile-sheet-backdrop"
+                    onClick={() => setUserMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                )}
+                <div
+                  className={
+                    isMobile
+                      ? 'ok-profile-sheet'
+                      : 'ok-profile-menu absolute right-0 top-full z-30 mt-3 max-h-[calc(100vh-6rem)] w-[280px] overflow-y-auto rounded-[20px] border border-[var(--outline)] bg-[var(--surface)] shadow-[var(--shadow)] animate-scale-in'
+                  }
+                  role={isMobile ? 'dialog' : undefined}
+                  aria-modal={isMobile ? true : undefined}
+                  aria-label={isMobile ? 'Меню профиля' : undefined}
+                >
+                {isMobile && (
+                  // Полоска-«ручка» сверху шторки — по тапу закрывает меню.
+                  <button
+                    type="button"
+                    className="ok-sheet-handle"
+                    aria-label="Закрыть меню"
+                    onClick={() => setUserMenuOpen(false)}
+                  />
+                )}
                 {user ? (
                   <>
-                    <div className="border-b border-[var(--outline)] bg-[var(--low)] px-5 py-4">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--primary-container)] text-lg font-semibold text-[var(--on-container)]">
-                          {initial}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-semibold text-[var(--text)]">
-                            {profile?.name || 'Пользователь'}
-                          </p>
-                          <p className="truncate text-xs text-[var(--muted)]">{user.email}</p>
-                          <div className="mt-1 flex items-center gap-2">
-                            <span
-                              className={cn(
-                                'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                                profile?.role === 'admin'
-                                  ? 'bg-[var(--error-bg)] text-[var(--error)]'
-                                  : profile?.role === 'operator'
-                                    ? 'bg-[var(--primary-container)] text-[var(--on-container)]'
-                                    : profile?.role === 'business'
-                                      ? 'bg-[var(--warning-bg)] text-[var(--warning)]'
-                                      : 'bg-[var(--container)] text-[var(--muted)]'
-                              )}
-                            >
-                              {profile?.role === 'admin'
-                                ? 'Админ'
-                                : profile?.role === 'operator'
-                                  ? 'Оператор'
-                                  : profile?.role === 'business'
-                                    ? 'Бизнес'
-                                    : 'Физлицо'}
-                            </span>
-                          </div>
-                        </div>
+                    <div className="ok-menu-user">
+                      <div className="ok-menu-user-avatar">{initial}</div>
+                      <div className="ok-menu-user-info">
+                        <p className="ok-menu-user-name">{profile?.name || 'Пользователь'}</p>
+                        <p className="ok-menu-user-email">{user.email}</p>
+                        <span
+                          className={cn(
+                            'ok-menu-user-role',
+                            profile?.role === 'admin'
+                              ? 'bg-[var(--error-bg)] text-[var(--error)]'
+                              : profile?.role === 'operator'
+                                ? 'bg-[var(--primary-container)] text-[var(--on-container)]'
+                                : profile?.role === 'business'
+                                  ? 'bg-[var(--warning-bg)] text-[var(--warning)]'
+                                  : 'bg-[var(--container)] text-[var(--muted)]'
+                          )}
+                        >
+                          {profile?.role === 'admin'
+                            ? 'Админ'
+                            : profile?.role === 'operator'
+                              ? 'Оператор'
+                              : profile?.role === 'business'
+                                ? 'Бизнес'
+                                : 'Физлицо'}
+                        </span>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
+                    <MenuLink
+                      icon={Wallet}
+                      iconClass="ok-menu-row-icon--success"
+                      label={formatPrice(profile?.balance ?? 0, 'RUB')}
+                      sub="Баланс кошелька"
                       onClick={() => go('/wallet')}
-                      className="flex w-full items-center gap-3 border-b border-[var(--outline)] px-5 py-3 transition-colors hover:bg-[var(--container)]"
-                    >
-                      <Wallet size={18} className="text-[var(--success)]" />
-                      <div className="min-w-0 flex-1 text-left">
-                        <p className="text-xs text-[var(--muted)]">Баланс</p>
-                        <p className="text-sm font-semibold text-[var(--success)]">
-                          {formatPrice(profile?.balance ?? 0, 'RUB')}
-                        </p>
-                      </div>
-                      <ChevronRight size={14} className="text-[var(--muted)]" />
-                    </button>
+                    />
 
-                    {myCompanyId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const isOnCompany = getCurrentPath().includes('/dashboard/company');
-                          go(isOnCompany ? '/dashboard' : '/dashboard/company');
-                        }}
-                        className="flex w-full items-center gap-3 border-b border-[var(--outline)] px-5 py-3 transition-colors hover:bg-[var(--container)]"
-                      >
-                        <ArrowRightLeft size={18} className="text-[var(--primary)]" />
-                        <div className="min-w-0 flex-1 text-left">
-                          <p className="text-xs text-[var(--muted)]">Переключить</p>
-                          <p className="text-sm font-semibold text-[var(--primary)]">
-                            {getCurrentPath().includes('/dashboard/company')
-                              ? 'Перейти к физлицу'
-                              : 'Перейти к компании'}
-                          </p>
-                        </div>
-                        <ChevronRight size={14} className="text-[var(--muted)]" />
-                      </button>
-                    )}
-
-                    <div className="py-1.5">
+                    <div className="ok-menu-list">
                       <MenuLink icon={LayoutDashboard} label="Личный кабинет" onClick={() => go('/dashboard')} />
-                      <MenuLink icon={Settings} label="Настройки профиля" onClick={() => go('/dashboard/profile')} />
-                      {myCompanyId && (
-                        <MenuLink icon={Building2} label="Кабинет компании" onClick={() => go('/dashboard/company')} />
-                      )}
                       <MenuLink icon={Heart} label="Избранное" onClick={() => go('/dashboard/favorites')} />
                       <MenuLink icon={MessageSquare} label="Сообщения" onClick={() => go('/messages')} />
-                      <MenuLink icon={MessagesSquare} label="Форум" onClick={() => go('/forum')} />
                       <MenuLink icon={Bell} label="Уведомления" onClick={() => go('/notifications')} />
+                      <MenuLink
+                        icon={MapPin}
+                        label="Город"
+                        sub={city || 'Все регионы'}
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          setRegionOpen(true);
+                        }}
+                      />
+                      <MenuLink
+                        icon={Palette}
+                        label="Цветовая тема"
+                        sub={THEME_META[theme]?.label ?? 'Светлая'}
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          setThemeOpen(true);
+                        }}
+                      />
+                      {myCompanyId && (
+                        <MenuLink
+                          icon={Building2}
+                          label="Магазин"
+                          sub={
+                            getCurrentPath().includes('/dashboard/company')
+                              ? 'Перейти к физлицу'
+                              : 'Кабинет компании'
+                          }
+                          onClick={() => {
+                            const isOnCompany = getCurrentPath().includes('/dashboard/company');
+                            go(isOnCompany ? '/dashboard' : '/dashboard/company');
+                          }}
+                        />
+                      )}
                       {isAdmin && <MenuLink icon={Shield} label="Админ-панель" onClick={() => go('/admin')} />}
                       {isOperator && (
                         <MenuLink icon={Headphones} label="Панель оператора" onClick={() => go('/operator')} />
                       )}
+                      <MenuLink icon={Tag} label="Тарифы и продвижение" onClick={() => go('/pricing')} />
+                      <MenuLink icon={Headphones} label="Поддержка" onClick={() => go('/support')} />
                     </div>
 
-                    <div className="border-t border-[var(--outline)] py-1.5">
-                      <MenuLink icon={Search} label="Поиск объявлений" onClick={() => go('/search')} />
-                      <MenuLink icon={Building2} label="Магазины" onClick={() => go('/stores')} />
-                      <MenuLink icon={FileText} label="Платные услуги" onClick={() => go('/pricing')} />
-                    </div>
-
-                    <div className="border-t border-[var(--outline)] py-1.5">{themeEntry}</div>
-
-                    <div className="border-t border-[var(--outline)] py-1.5">
-                      <button
-                        type="button"
+                    <div className="ok-menu-footer">
+                      <MenuLink
+                        icon={LogOut}
+                        label="Выйти"
+                        danger
                         onClick={() => {
                           signOut();
                           go('/');
                         }}
-                        className="flex w-full items-center gap-3 px-5 py-2.5 text-sm font-medium text-[var(--error)] transition-colors hover:bg-[var(--error-bg)]"
-                      >
-                        <LogOut size={16} /> Выйти
-                      </button>
+                      />
                     </div>
                   </>
                 ) : (
@@ -421,7 +450,8 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
                     <div className="border-t border-[var(--outline)] py-1.5">{themeEntry}</div>
                   </>
                 )}
-              </div>
+                </div>
+              </>
             )}
           </div>
 
@@ -478,19 +508,30 @@ export function Header({ settings, categories, onSearch, initialQuery = '', init
 function MenuLink({
   icon: Icon,
   label,
+  sub,
   onClick,
+  danger,
+  iconClass,
 }: {
   icon: typeof UserIcon;
   label: string;
+  sub?: string;
   onClick: () => void;
+  danger?: boolean;
+  iconClass?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-3 px-5 py-2.5 text-sm font-medium text-[var(--text)] transition-colors hover:bg-[var(--container)] hover:text-[var(--primary)]"
+      className={cn('ok-menu-row', danger && 'ok-menu-row--danger')}
     >
-      <Icon size={16} className="text-[var(--muted)]" /> {label}
+      <Icon size={20} className={cn('ok-menu-row-icon', iconClass)} />
+      <span className="ok-menu-row-text">
+        <b>{label}</b>
+        {sub && <small>{sub}</small>}
+      </span>
+      <ChevronRight size={16} className="ok-menu-chevron" />
     </button>
   );
 }

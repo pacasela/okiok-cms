@@ -58,8 +58,11 @@ function audienceMatches(user, audience = {}) {
  * пользователи без него в рассылку просто не попадали.
  */
 async function collectCandidates() {
+  // В profiles нет колонки city (город хранится только у объявлений),
+  // поэтому фильтр audience.cities в audienceMatches для старых рассылок
+  // просто не применяется, а не роняет выборку.
   const { rows } = await pool.query(
-    `SELECT p.id AS profile_id, p.role, p.name, p.city,
+    `SELECT p.id AS profile_id, p.role, p.name,
             (ns.site = true) AS site_enabled,
             (ns.categories->>'marketing') AS marketing_cat,
             (SELECT count(*)::int FROM push_tokens pt

@@ -16,6 +16,7 @@ const REASONS: Record<ComplaintTargetType, string[]> = {
   message: ['Спам', 'Мошенничество', 'Оскорбление', 'Другое'],
   store: ['Спам', 'Мошенничество', 'Запрещённый товар', 'Неполные или ложные данные', 'Другое'],
   story: ['Спам', 'Мошенничество', 'Оскорбление', 'Запрещённый товар', 'Другое'],
+  story_reply: ['Спам', 'Оскорбление', 'Мошенничество', 'Нецензурная лексика', 'Другое'],
   review: ['Спам', 'Оскорбление', 'Неполные или ложные данные', 'Другое'],
   user: ['Спам', 'Мошенничество', 'Оскорбление', 'Неполные или ложные данные', 'Другое'],
   auction: ['Спам', 'Мошенничество', 'Неполные или ложные данные', 'Другое'],
@@ -28,6 +29,7 @@ const DEFAULT_LABELS: Record<ComplaintTargetType, string> = {
   message: 'Пожаловаться на сообщение',
   store: 'Пожаловаться на магазин',
   story: 'Пожаловаться на шопс',
+  story_reply: 'Пожаловаться на комментарий',
   review: 'Пожаловаться на отзыв',
   user: 'Пожаловаться на пользователя',
   auction: 'Пожаловаться на аукцион',
@@ -40,6 +42,7 @@ const MODAL_TITLES: Record<ComplaintTargetType, string> = {
   message: 'Жалоба на сообщение',
   store: 'Жалоба на магазин',
   story: 'Жалоба на шопс',
+  story_reply: 'Жалоба на комментарий',
   review: 'Жалоба на отзыв',
   user: 'Жалоба на пользователя',
   auction: 'Жалоба на аукцион',
@@ -126,6 +129,8 @@ export function ReportButton({
         return { ...common, target_type: 'store', store_id: targetId };
       case 'story':
         return { ...common, target_type: 'story', story_id: targetId };
+      case 'story_reply':
+        return { ...common, target_type: 'story_reply', story_reply_id: targetId };
       case 'review':
         return { ...common, target_type: 'review', review_id: targetId };
       case 'auction':

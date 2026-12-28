@@ -55,8 +55,10 @@ export async function deductBalance(userId, amount, reference, comment, client) 
     [amount, userId]
   );
   if (r.rowCount === 0) {
-    const e = new Error(`Недостаточно средств. Нужно ${amount} ₽`);
+    const message = `Недостаточно средств. Нужно ${amount} ₽`;
+    const e = new Error(message);
     e.status = 400;
+    e.publicMessage = message;
     throw e;
   }
   await client.query(
@@ -100,13 +102,14 @@ export async function chargeForStoryExtension(userId, client) {
   if (!profile) {
     const e = new Error('Пользователь не найден');
     e.status = 400;
+    e.publicMessage = e.message;
     throw e;
   }
   if (Number(profile.balance) < STORY_PRICE) {
-    const e = new Error(
-      `Недостаточно средств для продления. Нужно ${STORY_PRICE} ₽, на балансе ${Number(profile.balance)} ₽`
-    );
+    const message = `Недостаточно средств для продления. Нужно ${STORY_PRICE} ₽, на балансе ${Number(profile.balance)} ₽`;
+    const e = new Error(message);
     e.status = 400;
+    e.publicMessage = message;
     throw e;
   }
 
@@ -142,8 +145,10 @@ export async function chargeForStory(userId, client) {
   // Платная сторис
   const profile = (await client.query('SELECT balance FROM profiles WHERE id = $1', [userId])).rows[0];
   if (Number(profile.balance) < STORY_PRICE) {
-    const e = new Error(`Недостаточно средств для сторис. Нужно ${STORY_PRICE} ₽, на балансе ${Number(profile.balance)} ₽`);
+    const message = `Недостаточно средств для сторис. Нужно ${STORY_PRICE} ₽, на балансе ${Number(profile.balance)} ₽`;
+    const e = new Error(message);
     e.status = 400;
+    e.publicMessage = message;
     throw e;
   }
   await deductBalance(userId, STORY_PRICE, 'story', 'Публикация сторис', client);

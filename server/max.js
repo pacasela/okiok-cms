@@ -21,7 +21,7 @@ async function getMaxSettings() {
       `SELECT max_bot_token, max_admin_chat_id FROM site_settings WHERE id = 1`
     );
     return {
-      token: rows[0]?.max_bot_token || '',
+      token: rows[0]?.max_bot_token || process.env.MAX_BOT_TOKEN || '',
       adminChatId: rows[0]?.max_admin_chat_id || '',
     };
   } catch {
@@ -59,10 +59,10 @@ function maxRequest(method, apiPath, token, body = null) {
 
 /**
  * Отправить текстовое сообщение в чат MAX.
- * @param {number} userId — user_id (для личных сообщений)
+ * @param {number|string} chatId — ID чата (chat_id) получателя
  */
-export async function sendMaxMessage(userId, text, extra = {}) {
-  if (!userId || !text) return false;
+export async function sendMaxMessage(chatId, text, extra = {}) {
+  if (!chatId || !text) return false;
   const { token } = await getMaxSettings();
   if (!token) return false;
 
@@ -72,10 +72,10 @@ export async function sendMaxMessage(userId, text, extra = {}) {
       format: 'markdown',
       ...extra,
     };
-    // MAX API: user_id goes as query parameter, not in body
-    const res = await maxRequest('POST', `/messages?user_id=${Number(userId)}`, token, body);
+    // MAX API: chat_id goes as query parameter (works for dialogs and group chats)
+    const res = await maxRequest('POST', `/messages?chat_id=${encodeURIComponent(String(chatId))}`, token, body);
     if (!res.ok) {
-      console.warn(`[max] Ошибка отправки (${res.status}): ${res.body}`);
+      console.warn(`[max] Ошибка отправки (${res.status}) chat_id=${chatId}: ${res.body}`);
       return false;
     }
     return true;

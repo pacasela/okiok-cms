@@ -3,7 +3,7 @@ import type { LegacyAnyRecord } from '@/lib/legacyTypes';
 import { useCallback, useEffect, useState } from 'react';
 import { AppLayout } from '@/components/AppLayout';
 import { useSEO } from '@/lib/seo';
-import { fetchServices, fetchUserListings, buyService, buyCompanyService, fetchMyBoostCredits, checkShopDomain, buyShopDomain, getMyShopDomain, getShopDomainRequest } from '@/lib/api';
+import { fetchServices, fetchUserListings, fetchListingById, buyService, buyCompanyService, fetchMyBoostCredits, checkShopDomain, buyShopDomain, getMyShopDomain, getShopDomainRequest, fetchPackageMatrix, type PackageMatrix } from '@/lib/api';
 import { fetchUserCompany } from '@/lib/api';
 import { navigate, redirectToAuthCurrent } from '@/lib/router';
 import { useAuth } from '@/lib/auth';
@@ -50,12 +50,22 @@ const FEATURES: Record<string, string[]> = {
   vip: ['Золотой бейдж VIP', 'Приоритет в поиске', 'Особое оформление'],
   urgent: ['Пометка «Срочно»', 'Привлекает внимание', 'Быстрый результат'],
   story: ['Публикация на 24 часа', 'Видна всем пользователям', 'Привлекает подписчиков'],
-  pkg_basic: ['Поднятие в топ ×2', 'Выделение ×3', 'До 50 объявлений'],
-  pkg_advanced: ['Всё из «Базовый»', 'VIP-магазин', 'Безлимит объявлений', 'SEO-ссылка'],
-  pkg_premium: ['Всё из «Продвинутый»', 'Премиум-витрина', 'Расширенная аналитика', 'Приоритет в каталоге'],
-  co_shop_promo: ['Магазин среди первых на главной', 'Бейдж «Продвигаемый магазин»', 'Ротация показов, остальные не пропадают'],
-  co_vip_magazine: ['Бейдж «VIP-магазин» на главной', 'Премиум-блок магазинов', 'Приоритет в каталоге', 'Не делает VIP объявления — это уровень витрины'],
+  pkg_basic: ['Ускоренная проверка компании', 'Поднятие в топ ×2', 'Выделение цветом ×3', 'До 50 объявлений'],
+  pkg_advanced: ['Всё из «Базовый»', 'Безлимит объявлений', 'VIP-магазин', 'SEO-ссылка', 'AI-помощник в чате', 'Реклама магазина на главной', 'Бусты: топ ×2, выделение ×3'],
+  pkg_premium: ['Всё из «Продвинутый»', 'Премиум-витрина', 'Расширенная аналитика', 'Приоритет в каталоге', 'Бусты: топ ×2, выделение ×3'],
 };
+
+type PricingTab = 'individual' | 'company';
+
+function readInitialTab(): PricingTab {
+  if (typeof window === 'undefined') return 'individual';
+  return new URLSearchParams(window.location.search).get('tab') === 'company' ? 'company' : 'individual';
+}
+
+/** Объявление компании (магазина) продвигается пакетами, а не услугами физлиц. */
+function isCompanyListing(l: Listing): boolean {
+  return l.company_id != null || l.seller_role === 'business' || !!l.company_slug;
+}
 
 /**
  * Платные услуги в оформлении шаблона: заголовок страницы, переключатель
@@ -66,9 +76,11 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
   const { user } = useAuth();
   const [individual, setIndividual] = useState<PaidService[]>([]);
   const [packages, setPackages] = useState<PaidService[]>([]);
-  const [companyServices, setCompanyServices] = useState<PaidService[]>([]);
+  const [matrix, setMatrix] = useState<PackageMatrix | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'individual' | 'company'>('individual');
+  const [tab, setTab] = useState<PricingTab>(readInitialTab);
+  const [promoteListing, setPromoteListing] = useState<Listing | null>(null);
+  const [promoteResolved, setPromoteResolved] = useState(!promoteId);
   const [pickService, setPickService] = useState<PaidService | null>(null);
   const [pickListings, setPickListings] = useState<Listing[]>([]);
   const [seoSlug, setSeoSlug] = useState('');
@@ -125,11 +137,11 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
     Promise.all([
       fetchServices('individual'),
       fetchServices('package'),
-      fetchServices('company'),
-    ]).then(([ind, pkg, co]) => {
+      fetchPackageMatrix().catch(() => null),
+    ]).then(([ind, pkg, matrix]) => {
       setIndividual(ind);
       setPackages(pkg);
-      setCompanyServices(co);
+      setMatrix(matrix);
       setLoading(false);
     }).catch(() => setLoading(false));
     if (user) {
@@ -139,6 +151,23 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
       setDomainInfo(EMPTY_DOMAIN_INFO);
     }
   }, [user, loadDomain]);
+
+  // Пришли по «Продвинуть» из объявления: подгружаем его, чтобы показать
+  // баннер и правильно выбрать раздел (компания → пакеты, не модалка).
+  useEffect(() => {
+    if (!promoteId) { setPromoteListing(null); setPromoteResolved(true); return; }
+    let cancelled = false;
+    setPromoteResolved(false);
+    fetchListingById(promoteId)
+      .then((l) => {
+        if (cancelled) return;
+        setPromoteListing(l);
+        setTab(l && isCompanyListing(l) ? 'company' : 'individual');
+      })
+      .catch(() => { if (!cancelled) setPromoteListing(null); })
+      .finally(() => { if (!cancelled) setPromoteResolved(true); });
+    return () => { cancelled = true; };
+  }, [promoteId]);
 
   // Пока заявка на модерации, статус обновляется сам раз в 15 секунд.
   useEffect(() => {
@@ -150,20 +179,24 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
   async function handleBuyIndividual(svc: PaidService) {
     if (!user) { redirectToAuthCurrent(); return; }
 
-    // Если пришли с конкретного объявления — покупаем сразу
-    if (promoteId) {
-      doBuyIndividual(svc, promoteId);
-      return;
-    }
-
+    // Модалка выбора объявления показывается всегда — в том числе при
+    // переходе с кнопки «Продвинуть» из конкретного объявления: исходное
+    // объявление просто стоит первым и подсвечено.
     const all = await fetchUserListings(user.id).catch(() => []);
-    const userListings = all.filter((l) => l.status === 'active' || l.status === 'boosted').slice(0, 20);
+    const active = all.filter(
+      (l) => (l.status === 'active' || l.status === 'boosted') && !isCompanyListing(l)
+    );
+    const picked = promoteListing && !isCompanyListing(promoteListing)
+      ? active.find((l) => l.id === promoteListing.id) ?? null
+      : null;
+    const rest = active.filter((l) => l.id !== picked?.id);
+    const ordered = picked ? [picked, ...rest] : rest;
 
-    if (userListings.length === 0) {
+    if (ordered.length === 0) {
       toast.error('У вас нет активных объявлений');
       return;
     }
-    setPickListings(userListings);
+    setPickListings(ordered.slice(0, 20));
     setPickService(svc);
   }
 
@@ -195,8 +228,9 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
       navigate('/dashboard/company');
       return;
     }
-    // SEO-ссылка требует slug — в том числе когда она входит в пакет.
-    if (svc.code === 'co_seo' || svc.code === 'pkg_advanced' || svc.code === 'pkg_premium') {
+    // SEO-ссылка входит в «Продвинутый» и «Премиум» — просим slug при покупке
+    // и продлении (при продлении сервер сам подставит текущий адрес компании).
+    if (svc.code === 'pkg_advanced' || svc.code === 'pkg_premium') {
       setSeoModalService(svc);
       return;
     }
@@ -293,6 +327,21 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
                 ? 'Выберите услугу для продвижения'
                 : 'Продвижение объявлений и услуги для компаний'}
             </p>
+            {promoteListing && (
+              <div className="ok-promote-banner">
+                {promoteListing.images?.[0] ? (
+                  <img src={promoteListing.images[0]} alt="" />
+                ) : (
+                  <span className="ok-promote-banner-icon"><Flame size={16} /></span>
+                )}
+                <span style={{ minWidth: 0 }}>
+                  <span className="ok-promote-banner-label">
+                    {isCompanyListing(promoteListing) ? 'Объявление компании' : 'Выбранное объявление'}
+                  </span>
+                  <span className="ok-promote-banner-title">{promoteListing.title}</span>
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -311,13 +360,13 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
           </div>
         )}
 
-        {loading ? (
+        {loading || (promoteId && !promoteResolved) ? (
           <div className="ok-plans">
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="skeleton" style={{ height: 250, borderRadius: 20 }} />
             ))}
           </div>
-        ) : (promoteId || tab === 'individual') ? (
+        ) : tab === 'individual' ? (
           /* ==================== ФИЗЛИЦА (или прямое промо) ==================== */
           <>
           {credits && (credits.bump > 0 || credits.highlight > 0 || credits.vip > 0) && (
@@ -564,48 +613,58 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
               </div>
             </div>
 
-            {/* Отдельные услуги */}
-            <div className="ok-section">
-              <div className="ok-section-heading">
-                <h2>Отдельные услуги</h2>
+            {/* Матрица сравнения пакетов */}
+            {matrix && matrix.packages.length > 0 && (
+              <div className="ok-section">
+                <div className="ok-section-heading">
+                  <h2>Сравнение пакетов</h2>
+                </div>
+                <div className="ok-tariff-matrix-wrap">
+                  <table className="ok-tariff-matrix">
+                    <thead>
+                      <tr>
+                        <th scope="col">Возможность</th>
+                        {matrix.packages.map((p) => (
+                          <th key={p.code} scope="col">
+                            {p.name}
+                            <small>{formatPrice(p.price)}</small>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matrix.features.map((f) => (
+                        <tr key={f.key}>
+                          <th scope="row">{f.label}</th>
+                          {matrix.packages.map((p) => {
+                            const value = p.features[f.key];
+                            return (
+                              <td key={p.code}>
+                                {f.type === 'bool' ? (
+                                  value ? (
+                                    <Check size={16} className="ok-matrix-yes" aria-label="есть" />
+                                  ) : (
+                                    <span className="ok-matrix-no" aria-label="нет">—</span>
+                                  )
+                                ) : f.type === 'count' ? (
+                                  Number(value) > 0 ? (
+                                    `×${value}`
+                                  ) : (
+                                    <span className="ok-matrix-no" aria-label="нет">—</span>
+                                  )
+                                ) : (
+                                  String(value ?? '—')
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-              <div className="ok-service-grid">
-                {companyServices.map((svc) => {
-                  const Icon = CODE_ICONS[svc.code] ?? Star;
-                  return (
-                    <div key={svc.id} className="ok-service-card">
-                      <span className="ok-service-icon">
-                        <Icon size={19} />
-                      </span>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <h4>{svc.name}</h4>
-                        <p className="ok-muted" style={{ fontSize: 12.5, lineHeight: 1.55 }}>{svc.description}</p>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
-                          <b style={{ fontSize: 14, color: 'var(--primary)' }}>{formatPrice(svc.price)}</b>
-                          <span className="ok-muted" style={{ fontSize: 11.5 }}>{svc.duration_days} дн</span>
-                        </div>
-                        {(() => {
-                          const key = `co:${svc.id}`;
-                          const busy = buyingKey === key;
-                          const ok = successKey === key;
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => handleBuyPackage(svc)}
-                              disabled={busy}
-                              className="btn btn-tonal"
-                              style={{ width: '100%', marginTop: 11, height: 36, fontSize: 12 }}
-                            >
-                              {busy ? <><Loader2 size={14} className="animate-spin" /> Обработка…</> : ok ? <><Check size={14} /> Готово</> : 'Купить'}
-                            </button>
-                          );
-                        })()}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            )}
           </>
         )}
 
@@ -624,11 +683,12 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
         </div>
       </div>
 
-      {/* Модалка выбора объявления */}
+      {/* Модалка выбора объявления: показывается всегда при покупке услуги
+          физлица, даже если пришли по «Продвинуть» из конкретного объявления */}
       <OkModal
         open={!!pickService}
-        onClose={() => { setPickService(null); setBuying(false); }}
-        title={pickService?.code === 'story' ? `Оплатить сторис — ${formatPrice(pickService?.price ?? 0)}` : `Выберите объявление — ${pickService?.name ?? ''}`}
+        onClose={() => setPickService(null)}
+        title={`Выберите объявление — ${pickService?.name ?? ''}`}
       >
         <div>
           <p className="ok-modal-copy">
@@ -636,31 +696,34 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
             Стоимость: <b style={{ color: 'var(--text)' }}>{formatPrice(pickService?.price ?? 0)}</b>
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {pickListings.map((l) => (
-              <button
-                key={l.id}
-                type="button"
-                disabled={buying}
-                onClick={() => {
-                  const svc = pickService;
-                  setPickService(null);
-                  if (svc) void doBuyIndividual(svc, l.id);
-                }}
-                className="ok-pick-listing"
-              >
-                {l.images?.[0] ? (
-                  <img src={l.images[0]} alt="" className="ok-pick-thumb" />
-                ) : (
-                  <span className="ok-pick-thumb placeholder">
-                    <Flame size={18} />
+            {pickListings.map((l) => {
+              const origin = !!promoteListing && promoteListing.id === l.id;
+              return (
+                <button
+                  key={l.id}
+                  type="button"
+                  disabled={buying}
+                  onClick={() => {
+                    const svc = pickService;
+                    if (svc) void doBuyIndividual(svc, l.id);
+                  }}
+                  className={cn('ok-pick-listing', origin && 'is-origin')}
+                >
+                  {l.images?.[0] ? (
+                    <img src={l.images[0]} alt="" className="ok-pick-thumb" />
+                  ) : (
+                    <span className="ok-pick-thumb placeholder">
+                      <Flame size={18} />
+                    </span>
+                  )}
+                  <span style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+                    <span className="ok-pick-title">{l.title}</span>
+                    <span style={{ fontSize: 12, color: 'var(--primary)' }}>{formatPrice(l.price, l.currency)}</span>
                   </span>
-                )}
-                <span style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
-                  <span className="ok-pick-title">{l.title}</span>
-                  <span style={{ fontSize: 12, color: 'var(--primary)' }}>{formatPrice(l.price, l.currency)}</span>
-                </span>
-              </button>
-            ))}
+                  {origin && <span className="ok-pick-origin-tag">Исходное объявление</span>}
+                </button>
+              );
+            })}
           </div>
         </div>
       </OkModal>

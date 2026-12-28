@@ -197,7 +197,7 @@ async function canSubscribe(ws, channel, id) {
       if (conv.assigned_operator_id === profile.id) return true;
       // Support tickets: staff access uses the DB role, never the role baked
       // into the JWT (a demoted operator must lose access immediately).
-      if (conv.is_support && (profile.role === 'admin' || profile.role === 'operator')) return true;
+      if (conv.is_support && ['admin', 'operator', 'senior_operator'].includes(profile.role)) return true;
       return false;
     }
 

@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { auth } from '../auth.js';
 import pool from '../db.js';
+import { csvCell } from '../utils/csv.js';
+import { isSafeDealsEnabled } from '../safeDealsEnabled.js';
 
 const router = Router();
 
@@ -24,16 +26,9 @@ router.get('/listings', auth, async (req, res) => {
     }
 
     const headers = Object.keys(rows[0]);
-    const csvHeader = '\uFEFF' + headers.join(',') + '\n';
-    const csvRows = rows.map((r) =>
-      headers.map((h) => {
-        const v = r[h] ?? '';
-        const s = String(v);
-        return s.includes(',') || s.includes('"') || s.includes('\n')
-          ? '"' + s.replace(/"/g, '""') + '"'
-          : s;
-      }).join(',')
-    ).join('\n');
+    const csvHeader = '\uFEFF' + headers.map(csvCell).join(',') + '\n';
+    // csvCell закрывает и кавычки, и Formula Injection (=HYPERLINK(...) и т.п.).
+    const csvRows = rows.map((r) => headers.map((h) => csvCell(r[h])).join(',')).join('\n');
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename=listings.csv');
@@ -46,6 +41,9 @@ router.get('/listings', auth, async (req, res) => {
 
 // GET /api/export/orders — export user's orders as CSV
 router.get('/orders', auth, async (req, res) => {
+  if (!(await isSafeDealsEnabled())) {
+    return res.status(403).json({ error: 'Безопасные сделки отключены' });
+  }
   try {
     const { rows } = await pool.query(
       `SELECT o.title, o.price, o.currency, o.status, o.payment_status,
@@ -59,16 +57,8 @@ router.get('/orders', auth, async (req, res) => {
     );
 
     const headers = rows.length ? Object.keys(rows[0]) : ['Нет данных'];
-    const csvHeader = '\uFEFF' + headers.join(',') + '\n';
-    const csvRows = rows.map((r) =>
-      headers.map((h) => {
-        const v = r[h] ?? '';
-        const s = String(v);
-        return s.includes(',') || s.includes('"') || s.includes('\n')
-          ? '"' + s.replace(/"/g, '""') + '"'
-          : s;
-      }).join(',')
-    ).join('\n');
+    const csvHeader = '\uFEFF' + headers.map(csvCell).join(',') + '\n';
+    const csvRows = rows.map((r) => headers.map((h) => csvCell(r[h])).join(',')).join('\n');
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename=orders.csv');

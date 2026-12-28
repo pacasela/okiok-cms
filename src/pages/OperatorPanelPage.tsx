@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth';
 import { navigate, withReturnUrl } from '@/lib/router';
 import {
+  fetchSiteSettings,
   fetchOperatorStats, fetchSupportTickets, updateTicketStatus,
   fetchOperatorUsers, fetchOperatorUserDetail, fetchOperatorDisputes,
   resolveOperatorDispute, fetchMessages, sendMessageWithAttachment,
@@ -57,8 +58,28 @@ const TARGET_COMPLAINT_ACTIONS: Record<string, ModerationOption> = {
   message: { value: 'delete_message', label: 'Удалить сообщение', desc: 'Сообщение будет удалено из чата' },
   store: { value: 'block_store', label: 'Заблокировать магазин', desc: 'Витрина магазина будет закрыта' },
   story: { value: 'hide_story', label: 'Скрыть шопс', desc: 'Шопс будет скрыт из ленты' },
+  story_reply: { value: 'delete_reply', label: 'Удалить комментарий', desc: 'Комментарий и ответы на него будут удалены' },
   review: { value: 'hide_review', label: 'Скрыть отзыв', desc: 'Отзыв будет скрыт' },
 };
+
+/** Человекочитаемые подписи типов жалоб (в списках и карточке жалобы). */
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  user: 'Пользователь',
+  listing: 'Объявление',
+  product: 'Товар',
+  message: 'Сообщение',
+  store: 'Магазин',
+  story: 'Шопс',
+  story_reply: 'Комментарий',
+  review: 'Отзыв',
+  auction: 'Аукцион',
+  conversation: 'Диалог',
+};
+
+function targetTypeLabel(type?: string): string {
+  if (!type) return 'Пользователь';
+  return TARGET_TYPE_LABELS[type] || type;
+}
 
 function getComplaintActions(targetType?: string): ModerationOption[] {
   const type = String(targetType || 'user').toLowerCase();
@@ -639,10 +660,11 @@ function ChatView({ ticket, onTicketUpdated, quickMessages, onQuickMessagesUpdat
   );
 }
 
-function UserDetail({ userId, onClose, onUserUpdated }: {
+function UserDetail({ userId, onClose, onUserUpdated, safeDealsEnabled = false }: {
   userId: string;
   onClose: () => void;
   onUserUpdated: () => void;
+  safeDealsEnabled?: boolean;
 }) {
   const [user, setUser] = useState<LegacyAny>(null);
   const [loading, setLoading] = useState(true);
@@ -749,7 +771,7 @@ function UserDetail({ userId, onClose, onUserUpdated }: {
 
       <div className="border-b border-white/5 bg-ink-800/30 shrink-0">
         <div className="flex gap-1 overflow-x-auto px-4">
-          {(['overview', 'listings', 'reviews', 'orders', 'payments', 'spent', 'notifications', 'sessions'] as UserTab[]).map((tab) => (
+          {((['overview', 'listings', 'reviews', ...(safeDealsEnabled ? ['orders'] : []), 'payments', 'spent', 'notifications', 'sessions']) as UserTab[]).map((tab) => (
             <button key={tab} onClick={() => setActiveTab(tab)}
               className={cn('px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap',
                 activeTab === tab ? 'border-white text-cream-50' : 'border-transparent text-cream-100/60 hover:text-cream-50/80'
@@ -1324,7 +1346,7 @@ function ComplaintDetail({ complaint, onClose, onResolved }: {
             <span className={cn('text-[10px] px-2 py-0.5 rounded',
               isReview ? 'bg-purple-500/10 text-purple-400' : 'bg-blue-500/10 text-blue-400'
             )}>
-              {isReview ? 'На отзыв' : complaint.target_type || 'Пользователь'}
+              {isReview ? 'На отзыв' : targetTypeLabel(complaint.target_type)}
             </span>
           </div>
           <p className="text-xs text-cream-100/40 mt-0.5">
@@ -1347,7 +1369,7 @@ function ComplaintDetail({ complaint, onClose, onResolved }: {
           {complaint.target_type && (
             <div className="p-3 bg-ink-800/30 rounded-lg">
               <p className="text-[11px] text-cream-100/40">Тип</p>
-              <p className="text-sm font-medium text-cream-50">{complaint.target_type}</p>
+              <p className="text-sm font-medium text-cream-50">{targetTypeLabel(complaint.target_type)}</p>
             </div>
           )}
           {complaint.target_name && (
@@ -1387,6 +1409,15 @@ function ComplaintDetail({ complaint, onClose, onResolved }: {
           <div>
             <p className="text-xs text-cream-100/40 mb-1">Отзыв</p>
             <p className="text-sm text-cream-100/80 bg-ink-800/30 p-3 rounded-lg">{complaint.target_review_text}</p>
+          </div>
+        )}
+
+        {complaint.target_reply_text && (
+          <div>
+            <p className="text-xs text-cream-100/40 mb-1">
+              Комментарий{complaint.target_reply_author ? ` — ${complaint.target_reply_author}` : ''}
+            </p>
+            <p className="text-sm text-cream-100/80 bg-ink-800/30 p-3 rounded-lg whitespace-pre-wrap">{complaint.target_reply_text}</p>
           </div>
         )}
 
@@ -1477,6 +1508,15 @@ export default function OperatorPanelPage() {
   const [reviewComplaints, setReviewComplaints] = useState<LegacyAnyArray>([]);
   const [complaintTab, setComplaintTab] = useState<ComplaintTab>('all');
   const [selectedComplaint, setSelectedComplaint] = useState<LegacyAny>(null);
+  // Безопасные сделки выключены по умолчанию: вкладка «Споры» не нужна,
+  // пока в админке явно не включён эскроу.
+  const [safeDealsEnabled, setSafeDealsEnabled] = useState(false);
+
+  useEffect(() => {
+    fetchSiteSettings()
+      .then((st) => setSafeDealsEnabled(st?.safe_deals_enabled === true))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!isOperator && !isAdmin) { navigate(withReturnUrl('/operator')); return; }
@@ -1592,7 +1632,7 @@ export default function OperatorPanelPage() {
           {([
             { key: 'tickets' as Tab, label: 'Обращения', icon: MessageSquare, badge: newTickets.length },
             { key: 'users' as Tab, label: 'Пользователи', icon: Users },
-            { key: 'disputes' as Tab, label: 'Споры', icon: AlertTriangle, badge: disputes.length + auctionDisputes.length },
+            ...(safeDealsEnabled ? [{ key: 'disputes' as Tab, label: 'Споры', icon: AlertTriangle, badge: disputes.length + auctionDisputes.length }] : []),
             { key: 'complaints' as Tab, label: 'Жалобы', icon: AlertTriangle, badge: complaints.filter((c: LegacyAny) => c.status === 'pending').length },
           ]).map((item) => (
             <button key={item.key} onClick={() => { setActiveTab(item.key); setSearchQuery(''); setSelectedTicket(null); setSelectedUser(null); setSelectedDispute(null); setSelectedComplaint(null); setComplaintTab('all'); }}
@@ -1758,7 +1798,7 @@ export default function OperatorPanelPage() {
             </div>
             <div className="flex-1 flex flex-col overflow-hidden">
               {selectedUser ? (
-                <UserDetail userId={selectedUser.id} onClose={() => setSelectedUser(null)} onUserUpdated={loadData} />
+                <UserDetail userId={selectedUser.id} onClose={() => setSelectedUser(null)} onUserUpdated={loadData} safeDealsEnabled={safeDealsEnabled} />
               ) : (
                 <div className="flex-1 flex items-center justify-center text-cream-100/15">
                   <div className="text-center">
@@ -1912,7 +1952,7 @@ export default function OperatorPanelPage() {
                           <span className={cn('text-[10px] px-1.5 py-0.5 rounded',
                             c._type === 'review' ? 'bg-purple-500/10 text-purple-400' : 'bg-blue-500/10 text-blue-400'
                           )}>
-                            {c._type === 'review' ? 'Отзыв' : c.target_type || 'Пользователь'}
+                            {c._type === 'review' ? 'Отзыв' : targetTypeLabel(c.target_type)}
                           </span>
                         </div>
                         <p className="text-xs text-cream-100/60 truncate mt-0.5">{c.reason || '—'}</p>

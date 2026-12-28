@@ -21,6 +21,7 @@ const TARGET_FIELDS = {
   conversation: 'conversation_id',
   story: 'story_id',
   review: 'review_id',
+  story_reply: 'story_reply_id',
 };
 const TARGET_TABLES = {
   user: 'profiles',
@@ -30,6 +31,7 @@ const TARGET_TABLES = {
   auction: 'auctions',
   conversation: 'conversations',
   review: 'reviews',
+  story_reply: 'story_replies',
   // Сторис живут в двух таблицах — проверяем обе вручную (см. ниже).
   story: null,
 };
@@ -72,8 +74,8 @@ router.post(
     const resolvedType =
       target_type ||
       (conversation_id ? 'conversation' : auction_id ? 'auction' : store_id ? 'store'
-        : message_id ? 'message' : b.story_id ? 'story' : b.review_id ? 'review'
-          : listing_id ? 'listing' : 'user');
+        : message_id ? 'message' : b.review_id ? 'review' : b.story_reply_id ? 'story_reply'
+          : b.story_id ? 'story' : listing_id ? 'listing' : 'user');
     if (!Object.prototype.hasOwnProperty.call(TARGET_FIELDS, resolvedType)) {
       return res.status(400).json({ error: 'Некорректный target_type' });
     }
@@ -105,6 +107,17 @@ router.post(
       if (found.length === 0) {
         return res.status(404).json({ error: 'Сторис не найдена' });
       }
+    } else if (resolvedType === 'story_reply') {
+      const { rows: found } = await pool.query(
+        `SELECT id, user_id FROM story_replies WHERE id = $1`,
+        [targetValue]
+      );
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'Комментарий не найден' });
+      }
+      if (found[0].user_id === req.user.id) {
+        return res.status(400).json({ error: 'Нельзя пожаловаться на свой комментарий' });
+      }
     } else {
       const { rows: found } = await pool.query(
         `SELECT id FROM ${TARGET_TABLES[resolvedType]} WHERE id = $1`,
@@ -114,7 +127,7 @@ router.post(
         const labels = {
           user: 'Пользователь', listing: 'Объявление', message: 'Сообщение',
           store: 'Магазин', auction: 'Аукцион', conversation: 'Диалог',
-          review: 'Отзыв', story: 'Сторис',
+          review: 'Отзыв', story: 'Сторис', story_reply: 'Комментарий',
         };
         return res.status(404).json({ error: `${labels[resolvedType]} не найден` });
       }
@@ -180,13 +193,13 @@ router.post(
     const typeLabels = {
       user: 'пользователя', listing: 'объявление', message: 'сообщение',
       store: 'магазин', auction: 'аукцион', conversation: 'диалог',
-      story: 'сторию', review: 'отзыв',
+      story: 'сторию', review: 'отзыв', story_reply: 'комментарий',
     };
     sendAdminNotifications({
       type: 'new_complaint',
       title: 'Новая жалоба',
       message: `Жалоба на ${typeLabels[resolvedType] || resolvedType}: ${String(reason).trim()}`,
-      link: '/admin?tab=dashboard',
+      link: '/admin/complaints',
     }).catch((e) => console.error('[complaints] admin notification:', e.message));
 
     // Порог жалоб — только сигнал модератору, НЕ автоблокировка.
@@ -195,7 +208,7 @@ router.post(
         type: 'complaint_threshold',
         title: 'Жалобы требуют проверки модератора',
         message: `На профиль поступило ${distinctReporters} открытых жалоб от разных пользователей. Решение о блокировке — за модератором.`,
-        link: '/admin?tab=dashboard',
+        link: '/admin/complaints',
       }).catch((e) => console.error('[complaints] moderator notification:', e.message));
     }
 
@@ -227,6 +240,7 @@ router.get(
                 WHEN 'message' THEN LEFT(m.body, 120)
                 WHEN 'story' THEN COALESCE(NULLIF(cs.caption, ''), NULLIF(us.caption, ''), 'Сторис')
                 WHEN 'review' THEN COALESCE(NULLIF(r.title, ''), NULLIF(LEFT(r.comment, 120), ''), 'Отзыв')
+                WHEN 'story_reply' THEN COALESCE(NULLIF(LEFT(sr.message, 120), ''), 'Комментарий')
                 WHEN 'auction' THEN al.title
                 WHEN 'conversation' THEN conv.subject
                 ELSE p.name
@@ -239,6 +253,7 @@ router.get(
        LEFT JOIN company_stories cs ON cs.id = c.story_id
        LEFT JOIN user_stories us ON us.id = c.story_id
        LEFT JOIN reviews r ON r.id = c.review_id
+       LEFT JOIN story_replies sr ON sr.id = c.story_reply_id
        LEFT JOIN auctions a ON a.id = c.auction_id
        LEFT JOIN listings al ON al.id = a.ad_id
        LEFT JOIN conversations conv ON conv.id = c.conversation_id

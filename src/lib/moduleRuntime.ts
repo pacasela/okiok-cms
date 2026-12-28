@@ -73,19 +73,13 @@ export function getRoute(): SiteRuntimeRoute {
 }
 
 export function getAuthToken(): string | null {
-  try {
-    return localStorage.getItem('board_token');
-  } catch {
-    return null;
-  }
+  // JWT не экспонируется во frontend: сессия хранится в httpOnly cookie,
+  // которую браузер отправляет автоматически (см. credentials: 'include').
+  return null;
 }
 
 export function api(path: string, init: RequestInit = {}): Promise<Response> {
-  const token = getAuthToken();
   const headers = new Headers(init.headers ?? {});
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
   const normalized = path.startsWith('/') ? path : `/${path}`;
   return fetch(`/api${normalized}`, {
     credentials: 'include',

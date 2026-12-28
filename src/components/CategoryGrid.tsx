@@ -21,6 +21,11 @@ interface CategoryGridProps {
 /**
  * CategoryGrid — сетка категорий шаблона: 6 колонок на десктопе,
  * 4 на мобильных, круглые иконки в primary-container.
+ *
+ * Без onSelect плитка — настоящая ссылка <a href>: её видят поисковики
+ * и работает «открыть в новой вкладке»; переход внутри SPA перехватывается
+ * и выполняется через navigate(). С onSelect (фильтры, мастер) остаётся
+ * кнопкой, потому что клик не ведёт на другую страницу.
  */
 export function CategoryGrid({
   categories,
@@ -35,18 +40,40 @@ export function CategoryGrid({
     <div className={cn('ok-category-grid', gridClassName)}>
       {list.map((cat) => {
         const Icon = categoryIcon(cat.icon);
-        return (
-          <button
-            key={cat.id}
-            type="button"
-            onClick={() => (onSelect ? onSelect(cat) : navigate(`/category/${cat.slug}`))}
-            className={cn('ok-category-tile', selectedSlug === cat.slug && 'selected')}
-          >
+        const className = cn('ok-category-tile', selectedSlug === cat.slug && 'selected');
+        const content = (
+          <>
             <span className="ok-category-icon">
               <Icon />
             </span>
             <span>{cat.name}</span>
-          </button>
+          </>
+        );
+
+        if (onSelect) {
+          return (
+            <button key={cat.id} type="button" onClick={() => onSelect(cat)} className={className}>
+              {content}
+            </button>
+          );
+        }
+
+        const href = `/category/${cat.slug}`;
+        return (
+          <a
+            key={cat.id}
+            href={href}
+            className={className}
+            onClick={(e) => {
+              // Ctrl/Cmd/Shift/Alt-клик и средняя кнопка: не мешаем браузеру
+              // открыть ссылку в новой вкладке/окне.
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              navigate(href);
+            }}
+          >
+            {content}
+          </a>
         );
       })}
     </div>

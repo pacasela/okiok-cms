@@ -13,6 +13,9 @@ export function escapeLike(value) {
 export function normalizeSearchTerms(search, { minLength = 2, maxTerms = 5 } = {}) {
   const raw = String(search ?? '')
     .toLowerCase()
+    // «б/у», «б.у.», «б / у» → «бу»: иначе слэш/точка разбивали запрос на
+    // односимвольные токены, которые отбрасывались, и поиск терял «б/у».
+    .replace(/(^|[^а-яё])б\s*[\/.]\s*у(?=[^а-яё]|$)/g, '$1 бу ')
     .replace(/[^\p{L}\p{N}\-]+/gu, ' ')
     .trim();
   if (!raw) return [];

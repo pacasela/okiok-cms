@@ -177,6 +177,7 @@ export function UserStoriesPanel({ onStoryCreated }: UserStoriesPanelProps) {
         size_mb: Math.round((pendingFile!.size / (1024 * 1024)) * 10) / 10,
         cover_image: coverUrl,
         listing_id: listing.id,
+        city: localStorage.getItem('selected_city') || '',
       });
 
       setStories([story, ...stories]);

@@ -1,7 +1,6 @@
 import { ShieldCheck } from 'lucide-react';
-import type { Company } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { VERIFIED_TITLE, isCompanyVerified } from '@/lib/verification';
+import { VERIFIED_TITLE, isCompanyVerified, type VerifiedCompanyLike } from '@/lib/verification';
 
 /**
  * Компактная иконка рядом с названием компании — не бейдж и не плашка.
@@ -12,7 +11,7 @@ export function VerifiedIcon({
   size = 15,
   className,
 }: {
-  company?: Partial<Company> | null;
+  company?: VerifiedCompanyLike | null;
   size?: number;
   className?: string;
 }) {

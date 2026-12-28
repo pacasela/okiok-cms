@@ -2,7 +2,7 @@ import '../env.js';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import pool from '../db.js';
 import {
   auth,
@@ -120,14 +120,16 @@ function toUser(row) {
 
 // Reads the singleton site_settings row to determine whether email
 // verification is required. Absent/disabled => treat as not required.
-async function requireEmailVerification() {
+export async function requireEmailVerification() {
   const { rows } = await pool.query('SELECT require_email_verification FROM site_settings WHERE id = 1');
   const val = rows[0]?.require_email_verification;
   return val === true;
 }
 
 function generateCode() {
-  return String(Math.floor(100000 + Math.random() * 900000)); // 6-digit
+  // Криптостойкий ГПСЧ: код подтверждает владение email и участвует в выдаче
+  // сессии, Math.random для этого не подходит.
+  return String(randomInt(100000, 1000000)); // 6-digit
 }
 
 async function storeVerificationCode(userId, code) {
@@ -224,8 +226,8 @@ router.post(
     try {
       await client.query('BEGIN');
       const { rows } = await client.query(
-        `INSERT INTO profiles (email, password_hash, name, phone, email_verified)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO profiles (email, password_hash, name, phone, email_verified, email_verified_at)
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 THEN now() ELSE NULL END)
          RETURNING id, email, name, phone, role, business_name, business_logo,
                    business_description, is_blocked, email_verified, birthday, created_at`,
         [normalizedEmail, passwordHash, name, phone, !needVerification]
@@ -235,8 +237,9 @@ router.post(
       // If the user registered as a company, create the company (pending) in
       // the same transaction and promote profile role to business.
       if (isCompany) {
-        const { uniqueSlug } = await import('../utils/slugify.js');
-        const slug = company.slug || (await uniqueSlug(client, 'companies', company.name));
+        const { uniqueSlug, slugify } = await import('../utils/slugify.js');
+        const requestedSlug = company.slug ? slugify(String(company.slug)).slice(0, 80) : '';
+        const slug = requestedSlug || (await uniqueSlug(client, 'companies', company.name));
         await client.query(
           `INSERT INTO companies (user_id, name, slug, logo, description, phone,
              email, website, address, inn, status)
@@ -298,14 +301,14 @@ router.post(
       type: 'new_registration',
       title: 'Новая регистрация',
       message: `Зарегистрирован новый пользователь: ${user.email}`,
-      link: '/admin?tab=users',
+      link: '/admin/users',
     });
     if (isCompany) {
       sendAdminNotifications({
         type: 'new_company',
         title: 'Новая компания на модерации',
         message: `Компания «${company.name}» ожидает одобрения`,
-        link: '/admin?tab=companies',
+        link: '/admin/companies-mod',
       });
     }
     const token = await issueSession(res, req, user);
@@ -547,6 +550,13 @@ router.post(
     const token = extractToken(req);
     if (token) {
       await revokeSession(token);
+      // Уже открытый WebSocket не перепроверяет сессию: без этого после
+      // выхода сокет продолжал получать личные сообщения и уведомления.
+      try {
+        const payload = verifyToken(token);
+        const { disconnectUser } = await import('../ws.js');
+        disconnectUser(payload.id);
+      } catch { /* токен уже невалиден — сокет закроется сам */ }
     }
     res.clearCookie('token', { path: '/' });
     res.json({ message: 'Вы вышли из системы' });
@@ -710,7 +720,9 @@ router.post(
 
 // Token valid for 1 hour, scoped to the user. Store its hash for single-use enforcement.
     const resetToken = generateEmailToken(profile.id, 'reset', '1h');
-    const tokenHash = await bcrypt.hash(resetToken, 10);
+    // SHA-256 полной длины: bcrypt обрезает вход до 72 байт, а у всех
+    // reset-токенов одного пользователя одинаковый префикс (header + id).
+    const tokenHash = createHash('sha256').update(resetToken).digest('hex');
     await pool.query(
       'UPDATE profiles SET password_reset_token_hash = $1 WHERE id = $2',
       [tokenHash, profile.id]
@@ -763,7 +775,16 @@ router.post(
     if (!storedHash) {
       return res.status(400).json({ error: 'Токен уже использован или недействителен' });
     }
-    const match = await bcrypt.compare(token, storedHash);
+    // Сравниваем sha256 в постоянное время. Старые bcrypt-хэши не совпадут:
+    // пользователь просто запросит новую ссылку.
+    const tokenHash = createHash('sha256').update(String(token)).digest();
+    let stored;
+    try {
+      stored = Buffer.from(String(storedHash), 'hex');
+    } catch {
+      stored = Buffer.alloc(0);
+    }
+    const match = stored.length === tokenHash.length && timingSafeEqual(stored, tokenHash);
     if (!match) {
       return res.status(400).json({ error: 'Недействительный или просроченный токен' });
     }
@@ -791,6 +812,12 @@ router.post(
       client.release();
     }
 
+    // Все сессии отозваны — закрываем и живые WebSocket-подключения.
+    try {
+      const { disconnectUser } = await import('../ws.js');
+      disconnectUser(payload.id);
+    } catch { /* сокет закроется при следующей проверке */ }
+
     res.json({ message: 'Пароль успешно изменён' });
   })
 );
@@ -815,7 +842,10 @@ router.post(
       `INSERT INTO push_tokens (user_id, token, platform, last_seen_at, project)
        VALUES ($1, $2, $3, now(), $4)
        ON CONFLICT (token) DO UPDATE SET
-         last_seen_at = now(), user_id = $1, project = $4`,
+         last_seen_at = now(),
+         -- Чужой push-токен нельзя переназначить на свой аккаунт: иначе
+         -- уведомления прежнего владельца уходят новому.
+         project = CASE WHEN push_tokens.user_id = $1 THEN $4 ELSE push_tokens.project END`,
       [
         req.user.id,
         String(pushToken).slice(0, 512),

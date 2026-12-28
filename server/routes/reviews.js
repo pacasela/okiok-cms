@@ -13,6 +13,7 @@
 import express from 'express';
 import pool from '../db.js';
 import { auth, asyncHandler } from '../auth.js';
+import { isUuid } from '../errors.js';
 import { createNotification } from '../notifications.js';
 
 
@@ -169,7 +170,7 @@ async function canRespondCompany(companyId, userId, isAdmin) {
         AND (c.user_id = $2 OR EXISTS (
           SELECT 1 FROM company_members cm
            WHERE cm.company_id = c.id AND cm.user_id = $2
-             AND (cm.role = 'owner' OR cm.can_respond_reviews = true)
+             AND (cm.role = 'owner' OR (cm.role = 'moderator' AND cm.can_respond_reviews = true))
         ))`,
     [companyId, userId]
   );
@@ -370,6 +371,33 @@ router.post(
   })
 );
 
+// DELETE /api/reviews/:id/respond — удалить ответ компании (owner/moderator).
+router.delete(
+  '/:id/respond',
+  auth,
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (!isUuid(id)) return res.status(404).json({ error: 'Отзыв не найден' });
+    const { rows } = await pool.query(`SELECT * FROM reviews WHERE id = $1`, [id]);
+    const review = rows[0];
+    if (!review) return res.status(404).json({ error: 'Отзыв не найден' });
+    if (!review.company_id) {
+      return res.status(400).json({ error: 'Отзыв не привязан к компании' });
+    }
+    if (!(await canRespondCompany(review.company_id, req.user.id, req.user.role === 'admin'))) {
+      return res.status(403).json({ error: 'Нет прав удалять ответ этой компании' });
+    }
+
+    const upd = await pool.query(
+      `UPDATE reviews
+          SET response = NULL, responded_at = NULL, responded_by = NULL, updated_at = now()
+        WHERE id = $1 RETURNING *`,
+      [id]
+    );
+    res.json({ review: upd.rows[0] });
+  })
+);
+
 // POST /api/reviews/:id/complain — пожаловаться на отзыв.
 router.post(
   '/:id/complain',
@@ -419,6 +447,92 @@ router.get(
       };
     }
     res.json({ aggregate });
+  })
+);
+
+/** Тип и id цели отзыва (для пересчёта агрегата). */
+function reviewTarget(review) {
+  if (review.company_id) return ['company', review.company_id];
+  if (review.listing_id) return ['listing', review.listing_id];
+  return ['user', review.target_user_id];
+}
+
+// PATCH /api/reviews/:id — редактирование своего отзыва.
+router.patch(
+  '/:id',
+  auth,
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (!isUuid(id)) return res.status(404).json({ error: 'Отзыв не найден' });
+    const b = req.body || {};
+
+    const { rows } = await pool.query('SELECT * FROM reviews WHERE id = $1', [id]);
+    const review = rows[0];
+    if (!review) return res.status(404).json({ error: 'Отзыв не найден' });
+    if (review.reviewer_id !== req.user.id) {
+      return res.status(403).json({ error: 'Можно редактировать только свой отзыв' });
+    }
+    if (review.status !== 'visible') {
+      return res.status(400).json({ error: 'Отзыв недоступен для редактирования' });
+    }
+
+    const rating = b.rating === undefined ? review.rating : parseInt(b.rating, 10);
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ error: 'Оценка должна быть от 1 до 5' });
+    }
+    const title = b.title === undefined ? review.title : String(b.title).slice(0, 200);
+    const comment = b.comment === undefined
+      ? review.comment
+      : String(b.comment).trim().slice(0, 5000);
+
+    const upd = await pool.query(
+      `UPDATE reviews
+          SET rating = $2, title = $3, comment = $4, updated_at = now()
+        WHERE id = $1 RETURNING *`,
+      [id, rating, title, comment]
+    );
+
+    const [targetType, targetId] = reviewTarget(review);
+    let aggregate = null;
+    try {
+      aggregate = await recalcAggregate(targetType, targetId);
+    } catch (err) {
+      console.error('[reviews] Ошибка пересчёта агрегата:', err.message);
+    }
+    res.json({ review: upd.rows[0], aggregate });
+  })
+);
+
+// DELETE /api/reviews/:id — автор или администратор (мягкое удаление).
+router.delete(
+  '/:id',
+  auth,
+  asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    if (!isUuid(id)) return res.status(404).json({ error: 'Отзыв не найден' });
+
+    const { rows } = await pool.query('SELECT * FROM reviews WHERE id = $1', [id]);
+    const review = rows[0];
+    if (!review) return res.status(404).json({ error: 'Отзыв не найден' });
+    const isAuthor = review.reviewer_id === req.user.id;
+    if (!isAuthor && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Нет прав на удаление отзыва' });
+    }
+
+    // Мягкое удаление: сохраняем историю для модерации и жалоб.
+    await pool.query(
+      `UPDATE reviews SET status = 'deleted', updated_at = now() WHERE id = $1`,
+      [id]
+    );
+
+    const [targetType, targetId] = reviewTarget(review);
+    let aggregate = null;
+    try {
+      aggregate = await recalcAggregate(targetType, targetId);
+    } catch (err) {
+      console.error('[reviews] Ошибка пересчёта агрегата:', err.message);
+    }
+    res.json({ ok: true, aggregate });
   })
 );
 

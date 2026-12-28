@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import QRCode from 'qrcode';
 import { AppLayout } from '@/components/AppLayout';
 import { useAuth } from '@/lib/auth';
 import { navigate, useRouter } from '@/lib/router';
@@ -7,7 +8,8 @@ import { toast } from '@/components/Toast';
 import { Lock, ArrowRight, ShieldCheck, User, Building2, AlertCircle } from 'lucide-react';
 import { PasswordInput } from '@/components/ui/PasswordInput';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
-import { cn } from '@/lib/utils';
+import { cn, getErrorMessage } from '@/lib/utils';
+import { initMaxAuth, getMaxAuthStatus, completeMaxAuth, type MaxAuthStart } from '@/lib/api';
 import type { SiteSettings, Category } from '@/lib/types';
 
 interface AuthPageProps {
@@ -24,7 +26,7 @@ const RESEND_COOLDOWN = 60; // seconds
  * подтверждения email. Вся логика авторизации прежняя.
  */
 export function AuthPage({ settings, categories, mode }: AuthPageProps) {
-  const { signIn, signUp, verifyEmail, resendCode } = useAuth();
+  const { signIn, signUp, verifyEmail, resendCode, refreshProfile } = useAuth();
   const { route } = useRouter();
   const isSignUp = mode === 'signup';
   // Возврат к исходному действию после входа/регистрации (например, /create)
@@ -53,6 +55,69 @@ export function AuthPage({ settings, categories, mode }: AuthPageProps) {
   const [verifying, setVerifying] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Вход через MAX: одноразовая сессия + опрос подтверждения в боте.
+  const [maxSession, setMaxSession] = useState<MaxAuthStart | null>(null);
+  const [maxQr, setMaxQr] = useState('');
+  const [maxState, setMaxState] = useState<'idle' | 'waiting' | 'expired' | 'error'>('idle');
+  const [maxError, setMaxError] = useState('');
+
+  async function startMaxAuth() {
+    setMaxError('');
+    setMaxState('waiting');
+    try {
+      const session = await initMaxAuth('web');
+      setMaxSession(session);
+      try {
+        setMaxQr(await QRCode.toDataURL(session.link, { margin: 1, width: 220 }));
+      } catch {
+        setMaxQr('');
+      }
+      // На смартфоне сразу открываем MAX по deep link.
+      if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+        window.location.href = session.link;
+      }
+    } catch (e) {
+      setMaxState('error');
+      setMaxError(getErrorMessage(e, 'Не удалось начать вход через MAX'));
+    }
+  }
+
+  function cancelMaxAuth() {
+    setMaxSession(null);
+    setMaxState('idle');
+    setMaxQr('');
+  }
+
+  useEffect(() => {
+    if (!maxSession || maxState !== 'waiting') return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const st = await getMaxAuthStatus(maxSession.id);
+        if (cancelled) return;
+        if (st.status === 'confirmed') {
+          const result = await completeMaxAuth(maxSession.id, maxSession.token);
+          if (cancelled) return;
+          cancelMaxAuth();
+          await refreshProfile();
+          toast.success(result.linked ? 'MAX привязан' : 'Вход через MAX выполнен');
+          goAfterAuth();
+        } else if (st.status === 'expired') {
+          setMaxState('expired');
+        }
+      } catch {
+        // Сетевые ошибки не прерывают опрос.
+      }
+    };
+    const timer = window.setInterval(tick, 2000);
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [maxSession, maxState]);
 
   useEffect(() => {
     return () => {
@@ -402,6 +467,63 @@ export function AuthPage({ settings, categories, mode }: AuthPageProps) {
               )}
             </button>
           </form>
+
+          <div style={{ marginTop: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+                <span style={{ flex: 1, height: 1, background: 'var(--outline)' }} />
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>или</span>
+                <span style={{ flex: 1, height: 1, background: 'var(--outline)' }} />
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ width: '100%' }}
+                onClick={startMaxAuth}
+                disabled={maxState === 'waiting'}
+              >
+                Войти через MAX
+              </button>
+              {maxSession && (
+                <div
+                  style={{
+                    marginTop: 12,
+                    padding: 14,
+                    borderRadius: 14,
+                    border: '1px solid var(--outline)',
+                    background: 'var(--low)',
+                    textAlign: 'center',
+                  }}
+                >
+                  {maxQr && (
+                    <img
+                      src={maxQr}
+                      alt="QR-код для входа через MAX"
+                      width={200}
+                      height={200}
+                      style={{ background: '#fff', borderRadius: 10, margin: '0 auto 8px' }}
+                    />
+                  )}
+                  <p style={{ fontSize: 13, marginBottom: 6 }}>
+                    Откройте бота в MAX и нажмите «Старт».
+                  </p>
+                  <a
+                    href={maxSession.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ fontSize: 12, wordBreak: 'break-all', color: 'var(--primary)' }}
+                  >
+                    {maxSession.link}
+                  </a>
+                  <p className={maxState === 'expired' ? 'ok-error' : 'ok-muted'} style={{ fontSize: 12.5, marginTop: 8 }}>
+                    {maxState === 'expired' ? 'Ссылка истекла. Попробуйте ещё раз.' : 'Ожидаем подтверждение…'}
+                  </p>
+                  <button type="button" className="btn btn-ghost" onClick={cancelMaxAuth}>
+                    Отмена
+                  </button>
+                </div>
+              )}
+              {maxError && <p className="ok-error" style={{ marginTop: 8 }}>{maxError}</p>}
+            </div>
 
           <div className="ok-auth-alt">
             {isSignUp ? (

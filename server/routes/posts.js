@@ -2,13 +2,16 @@ import express from 'express';
 import pool from '../db.js';
 import { auth, optionalAuth, asyncHandler } from '../auth.js';
 
-// Helper: компанию может вести создатель, админ и участник с правами контента.
+// Helper: компанию может вести создатель, админ и участник с правом контента.
+// Владелец проходит всегда; модератор — только с флагом can_manage_stories
+// (он же «Шопсы и посты»). Раньше любой модератор проходил по role IN (...)
+// и флаг для постов не работал.
 async function isOwner(companyId, userId, isAdmin) {
   const { rows } = await pool.query(
     `SELECT c.*,
             EXISTS (SELECT 1 FROM company_members m
                      WHERE m.company_id = c.id AND m.user_id = $2
-                       AND (m.role IN ('owner', 'moderator') OR m.can_manage_stories = true)) AS is_member
+                       AND (m.role = 'owner' OR (m.role = 'moderator' AND m.can_manage_stories = true))) AS is_member
        FROM companies c WHERE c.id = $1`,
     [companyId, userId]
   );

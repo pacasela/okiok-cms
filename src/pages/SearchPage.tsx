@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState, useMemo } from 'react';
-import { SlidersHorizontal, X } from 'lucide-react';
+import { SlidersHorizontal, X, Bell } from 'lucide-react';
 import { AppLayout } from '@/components/AppLayout';
 import { ListingGrid } from '@/components/ListingGrid';
 import { FiltersDialog, EMPTY_FILTERS, type SearchFilters } from '@/components/FiltersDialog';
+import { SavedSearchesDialog } from '@/components/SavedSearchesDialog';
 import type { FilterValues } from '@/components/CategoryFilterFields';
 import { useSEO } from '@/lib/seo';
 import { navigate } from '@/lib/router';
+import { useAuth } from '@/lib/auth';
 import { useListings } from '@/hooks/useListings';
 import { fetchAllCompaniesForFilter } from '@/lib/api';
 import { fetchCategoryAttributes, fetchDictItemsByIds } from '@/features/classification/api';
@@ -149,7 +151,9 @@ export function SearchPage({
   companyOnly,
 }: SearchPageProps) {
   const initialQuery = currentHashQuery();
+  const { user } = useAuth();
   const [hashQuery, setHashQuery] = useState(() => initialQuery.toString());
+  const [savedOpen, setSavedOpen] = useState(false);
   const [filters, setFilters] = useState<SearchFilters>(() =>
     filtersFromUrl(initialQuery, city ?? '', companyOnly ?? false),
   );
@@ -400,6 +404,28 @@ export function SearchPage({
 
   const sortableDefs = catDefs.filter((d) => d.is_sortable);
 
+  // Критерии для подписки на поиск: только то, что умеет проверять сервер
+  // (запрос, категория с подкатегориями, город, диапазон цены).
+  const savedParams = useMemo(() => {
+    const p: { q?: string; categoryId?: string; city?: string; priceMin?: number; priceMax?: number } = {};
+    if (searchQuery?.trim()) p.q = searchQuery.trim();
+    if (currentCategory?.id) p.categoryId = currentCategory.id;
+    if (filters.city) p.city = filters.city;
+    const min = Number(filters.priceMin);
+    const max = Number(filters.priceMax);
+    if (filters.priceMin && Number.isFinite(min)) p.priceMin = min;
+    if (filters.priceMax && Number.isFinite(max)) p.priceMax = max;
+    return p;
+  }, [searchQuery, currentCategory, filters.city, filters.priceMin, filters.priceMax]);
+
+  const savedTitle = [
+    currentCategory?.name ?? 'Все объявления',
+    filters.city,
+    searchQuery?.trim() ? `«${searchQuery.trim()}»` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   const title = currentCategory
     ? currentCategory.name
     : searchQuery
@@ -511,6 +537,18 @@ export function SearchPage({
       )}
 
       <div className="ok-listing-controls" style={{ justifyContent: 'flex-end', marginBottom: 18 }}>
+        {user && (
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setSavedOpen(true)}
+            aria-haspopup="dialog"
+            style={{ height: 38, padding: '0 16px', fontSize: 13 }}
+          >
+            <Bell size={17} />
+            Подписка на поиск
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-outline"
@@ -641,6 +679,14 @@ export function SearchPage({
           onChange={(cat) => patchDraft({ cat })}
         />
       </FiltersDialog>
+
+      <SavedSearchesDialog
+        open={savedOpen}
+        onClose={() => setSavedOpen(false)}
+        currentParams={savedParams}
+        currentTitle={savedTitle}
+        categories={categories}
+      />
     </AppLayout>
   );
 }

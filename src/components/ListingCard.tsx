@@ -35,7 +35,7 @@ export function getListingBadges(listing: Listing): BadgeStyle[] {
   if (listing.type === 'auction') badges.push(BADGE_STYLES.auction);
   if (listing.is_urgent || listing.status === 'boosted') badges.push(BADGE_STYLES.urgent);
   if (listing.is_featured) badges.push(BADGE_STYLES.vip);
-  if (listing.is_highlighted) badges.push(BADGE_STYLES.highlighted);
+  // Бейдж «ВЫДЕЛЕНО» убран: выделение остаётся цветом карточки.
   if (isRecent(listing)) badges.push(BADGE_STYLES.new);
   if (listing.price <= 0) badges.push(BADGE_STYLES.trade);
   return badges;
@@ -81,7 +81,12 @@ export const ListingCard = memo(function ListingCard({ listing, className }: Lis
     listing.type === 'auction'
       ? formatPrice(listing.auction_current_price ?? listing.price, listing.currency)
       : formatPrice(listing.price, listing.currency);
-  const badge = getListingBadges(listing)[0];
+  // «Старая цена» показывается только при реальном снижении.
+  const oldPrice =
+    listing.type !== 'auction' && Number(listing.old_price) > Number(listing.price)
+      ? formatPrice(Number(listing.old_price), listing.currency)
+      : null;
+  const badges = getListingBadges(listing);
   const href = listing.type === 'auction' ? `/auction/${listing.slug}` : `/product/${listing.slug}`;
   const fav = isFavorite(listing.id);
   // Значения приходят из единого реестра category_filters: сервер уже
@@ -91,7 +96,15 @@ export const ListingCard = memo(function ListingCard({ listing, className }: Lis
     .slice(0, 3);
 
   return (
-    <article className={cn('ok-listing-card', listing.companies?.slug && 'ok-listing-card--company', className)}>
+    <article
+      className={cn(
+        'ok-listing-card',
+        listing.companies?.slug && 'ok-listing-card--company',
+        listing.is_highlighted && 'ok-listing-card--highlighted',
+        listing.is_featured && 'ok-listing-card--vip',
+        className,
+      )}
+    >
       <button type="button" className="ok-card-main" onClick={() => navigate(href)}>
         <div className="ok-card-image">
           {img ? (
@@ -101,11 +114,20 @@ export const ListingCard = memo(function ListingCard({ listing, className }: Lis
               <ImageOff size={30} />
             </span>
           )}
-          {badge && <span className="ok-card-badge">{badge.label}</span>}
+          {badges.length > 0 && (
+            <span className="ok-card-badges">
+              {badges.map((badge) => (
+                <span className="ok-card-badge" key={badge.label}>{badge.label}</span>
+              ))}
+            </span>
+          )}
         </div>
 
         <div className="ok-card-content">
-          <div className="ok-card-price">{price}</div>
+          <div className="ok-card-price">
+            {oldPrice && <span className="ok-price-old">{oldPrice}</span>}
+            {price}
+          </div>
           <div className="ok-card-title">{listing.title}</div>
           {facts.length > 0 && (
             <div className="ok-card-facts">
@@ -122,9 +144,9 @@ export const ListingCard = memo(function ListingCard({ listing, className }: Lis
             </div>
           )}
           <div className="ok-card-meta">
-            <span className={`ok-seller-type${listing.company_id ? ' ok-seller-type--company' : ''}`}>
-              {listing.company_id ? 'Компания' : 'Частное'}
-            </span>
+            {listing.company_id ? (
+              <span className="ok-seller-type ok-seller-type--company">Компания</span>
+            ) : null}
             {listing.city ? (
               <>
                 <MapPin />

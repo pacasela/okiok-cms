@@ -4,8 +4,10 @@ import crypto from 'node:crypto';
 import { auth, optionalAuth, asyncHandler } from '../auth.js';
 import { uniqueSlug, slugify } from '../utils/slugify.js';
 import { HttpError, isUuid } from '../errors.js';
+import { signDocumentList } from '../lib/privateFiles.js';
 import { sendAdminNotifications } from '../notifications.js';
 import companyMembersRouter from './companyMembers.js';
+import aiBotRouter from './aiBot.js';
 import { listCompanyPaidServices } from './paidServices.js';
 import {
   LISTING_SELECT,
@@ -104,7 +106,7 @@ router.get(
 );
 
 // GET /api/companies/my (auth) — компании, где пользователь — владелец ИЛИ модератор.
-// Возвращает поле role ('owner'|'moderator') для UI.
+// Возвращает роль и эффективные права (у владельца все флаги true) для UI.
 router.get(
   '/my',
   auth,
@@ -112,9 +114,15 @@ router.get(
     const { rows } = await pool.query(
       `SELECT DISTINCT c.id, c.user_id, c.name, c.slug, c.logo, c.cover_image,
               c.status, c.is_active, c.is_verified, c.rating,
-              c.created_at,
+              c.created_at, c.description, c.phone, c.email, c.website,
+              c.address, c.city, c.working_hours, c.social_links,
               (m.role = 'owner') AS is_owner,
-              m.role
+              m.role,
+              (m.role = 'owner' OR COALESCE(m.can_manage_products, false)) AS can_manage_products,
+              (m.role = 'owner' OR COALESCE(m.can_manage_listings, false)) AS can_manage_listings,
+              (m.role = 'owner' OR COALESCE(m.can_manage_orders, false)) AS can_manage_orders,
+              (m.role = 'owner' OR COALESCE(m.can_manage_stories, false)) AS can_manage_stories,
+              (m.role = 'owner' OR COALESCE(m.can_respond_reviews, false)) AS can_respond_reviews
        FROM companies c
        JOIN company_members m ON m.company_id = c.id
        WHERE m.user_id = $1
@@ -129,6 +137,7 @@ router.get(
 // Pending/rejected companies are visible only to their owner or an admin.
 router.get(
   '/:slug',
+  optionalAuth,
   asyncHandler(async (req, res) => {
     const { rows } = await pool.query(
       `SELECT c.*, p.name AS owner_name,
@@ -143,12 +152,12 @@ router.get(
     if (rows.length === 0) return res.status(404).json({ error: 'Компания не найдена' });
     const company = rows[0];
     const isAdmin = req.user?.role === 'admin';
-    // Модератор компании из company_members тоже должен видеть свою
+    // Любой участник компании (владелец или модератор) должен видеть свою
     // неодобренную компанию по ссылке — иначе 404 при валидных правах.
-    const isOwner = req.user
-      ? await isOwnerViaMembers(company.id, req.user.id, isAdmin)
+    const isMember = req.user
+      ? await isCompanyMember(company.id, req.user.id, isAdmin)
       : false;
-    if ((company.status !== 'active' || !company.is_active) && !isAdmin && !isOwner) {
+    if ((company.status !== 'active' || !company.is_active) && !isAdmin && !isMember) {
       return res.status(404).json({ error: 'Компания не найдена' });
     }
     // Публичный ответ: бейдж виден только после реальной проверки админом.
@@ -166,14 +175,17 @@ router.post(
     const b = req.body || {};
     if (!b.name) return res.status(400).json({ error: 'Название компании обязательно' });
 
-    const slug = b.slug || (await uniqueSlug(pool, 'companies', b.name));
+    // Slug приходит от клиента и попадает в HTML/поддомен: пропускаем через
+    // slugify, иначе `</script><script>...` сохранялся как есть.
+    const requestedSlug = b.slug ? slugify(String(b.slug)).slice(0, 80) : '';
+    const slug = requestedSlug || (await uniqueSlug(pool, 'companies', b.name));
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       const { rows } = await client.query(
         `INSERT INTO companies (user_id, name, slug, logo, cover_image, description,
-           phone, email, website, social_links, address, working_hours, inn, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           phone, email, website, social_links, address, working_hours, inn, status, city, region)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
          RETURNING *`,
         [
           req.user.id,
@@ -190,6 +202,8 @@ router.post(
           JSON.stringify(b.working_hours || {}),
           b.inn || '',
           b.status === 'active' && req.user.role === 'admin' ? 'active' : 'pending',
+          String(b.city || '').slice(0, 120),
+          String(b.region || '').slice(0, 120),
         ]
       );
       // Promote profile role to business (unless already admin)
@@ -203,7 +217,7 @@ router.post(
         type: 'moderation_needed',
         title: 'Новая компания на модерации',
         message: `«${b.name}» ожидает проверки`,
-        link: '/admin?tab=companies',
+        link: '/admin/companies-mod',
       });
 
       res.status(201).json({ company: rows[0] });
@@ -247,7 +261,7 @@ router.patch(
     // inn, ogrn, kpp, legal_address, bank_details, contact_person, lat, lng.
     const settingsFields = [
       'name', 'logo', 'cover_image', 'phone', 'email', 'website',
-      'address', 'working_hours', 'description', 'social_links',
+      'address', 'city', 'region', 'working_hours', 'description', 'social_links',
       'is_active',
       // Реквизиты юридического лица
       'inn', 'ogrn', 'kpp', 'legal_address', 'bank_details', 'contact_person',
@@ -261,8 +275,11 @@ router.patch(
     const requestedKeys = Object.keys(b).filter((k) => b[k] !== undefined);
     // 'status' разрешён владельцу только для повторной подачи rejected -> pending
     // (проверяется ниже), админу — для любого статуса из CHECK-ограничения БД.
+    // is_active — это в том числе административная блокировка магазина,
+    // поэтому владелец не может её снять. Менять флаг разрешено только админу.
+    const ownerFields = settingsFields.filter((f) => f !== 'is_active');
     const allowed = isOwner
-      ? [...settingsFields, ...contentFields, 'status']
+      ? [...ownerFields, ...contentFields, 'status', ...(isAdmin ? ['is_active'] : [])]
       : contentFields;
 
     // Модератор не может менять настройки/реквизиты/владельца/статус.
@@ -290,6 +307,8 @@ router.patch(
       // which node-postgres sends as NULL and would blank the column.
       updates[key] = b[key] !== undefined ? b[key] : (company[key] ?? null);
     }
+    // SQL всегда пишет is_active=$12; если поле не разрешено, сохраняем текущее.
+    if (updates.is_active === undefined) updates.is_active = company.is_active;
 
     let status = company.status ?? 'active';
     if (b.status !== undefined) {
@@ -307,7 +326,8 @@ router.patch(
          name=$1, logo=$2, cover_image=$3, description=$4, phone=$5, email=$6,
          website=$7, social_links=$8, address=$9, working_hours=$10,
          is_verified=$11, is_active=$12, inn=$13, status=$14,
-         ogrn=$16, kpp=$17, legal_address=$18, bank_details=$19, contact_person=$20
+         ogrn=$16, kpp=$17, legal_address=$18, bank_details=$19, contact_person=$20,
+         city=$21, region=$22
        WHERE id=$15 RETURNING *`,
       [
         updates.name, updates.logo, updates.cover_image, updates.description,
@@ -319,6 +339,7 @@ router.patch(
         req.params.id,
         updates.ogrn || '', updates.kpp || '', updates.legal_address || '',
         JSON.stringify(updates.bank_details || {}), updates.contact_person || '',
+        updates.city || '', updates.region || '',
       ]
     );
     res.json({ company: rows[0] });
@@ -367,14 +388,37 @@ function normalizeSortOrder(raw, fallback = 0) {
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
 }
 
-/** Владелец (user_id), участник owner/moderator или админ — CRUD витрины. */
-export async function canManageCompanyShop(company, userId, isAdmin, db = pool) {
+/**
+ * Владелец (user_id), участник owner/moderator или админ — управление витриной.
+ * permission — конкретное право модератора (например 'can_manage_products'):
+ * владелец и админ проходят всегда, модератор — только с этим флагом.
+ * Без permission проходит любой участник компании (просмотр).
+ */
+const SHOP_MEMBER_PERMISSIONS = new Set([
+  'can_manage_products',
+  'can_manage_listings',
+  'can_manage_orders',
+  'can_manage_stories',
+  'can_respond_reviews',
+]);
+
+export async function canManageCompanyShop(
+  company,
+  userId,
+  isAdmin,
+  db = pool,
+  permission = null
+) {
   if (isAdmin) return true;
   if (!company || !userId) return false;
   if (company.user_id === userId) return true;
   const { rows } = await db.query(
-    `SELECT 1 FROM company_members
-      WHERE company_id = $1 AND user_id = $2 AND role IN ('owner', 'moderator')`,
+    permission
+      ? `SELECT 1 FROM company_members
+          WHERE company_id = $1 AND user_id = $2
+            AND (role = 'owner' OR (role = 'moderator' AND ${SHOP_MEMBER_PERMISSIONS.has(permission) ? permission : 'false'}))`
+      : `SELECT 1 FROM company_members
+          WHERE company_id = $1 AND user_id = $2 AND role IN ('owner', 'moderator')`,
     [company.id, userId]
   );
   return rows.length > 0;
@@ -512,7 +556,7 @@ router.get(
   })
 );
 
-// POST /api/companies/:id/categories — создать категорию (owner/moderator/admin).
+// POST /api/companies/:id/categories — создать категорию (owner/moderator с правом «Товары»/admin).
 router.post(
   '/:id/categories',
   auth,
@@ -522,8 +566,11 @@ router.post(
     }
     const company = await getCompany(req.params.id);
     if (!company) return res.status(404).json({ error: 'Компания не найдена' });
-    if (!(await canManageCompanyShop(company, req.user.id, req.user.role === 'admin'))) {
-      return res.status(403).json({ error: 'Нет прав на управление категориями' });
+    const canEdit = await canManageCompanyShop(
+      company, req.user.id, req.user.role === 'admin', pool, 'can_manage_products'
+    );
+    if (!canEdit) {
+      return res.status(403).json({ error: 'Нет прав на управление категориями (нужно право «Товары»)' });
     }
 
     const b = req.body || {};
@@ -562,8 +609,11 @@ router.patch(
     }
     const company = await getCompany(req.params.id);
     if (!company) return res.status(404).json({ error: 'Компания не найдена' });
-    if (!(await canManageCompanyShop(company, req.user.id, req.user.role === 'admin'))) {
-      return res.status(403).json({ error: 'Нет прав на управление категориями' });
+    const canEdit = await canManageCompanyShop(
+      company, req.user.id, req.user.role === 'admin', pool, 'can_manage_products'
+    );
+    if (!canEdit) {
+      return res.status(403).json({ error: 'Нет прав на управление категориями (нужно право «Товары»)' });
     }
     const category = await getShopCategory(company.id, req.params.categoryId);
     if (!category) return shopCategoryNotFound(res);
@@ -614,8 +664,11 @@ router.delete(
     }
     const company = await getCompany(req.params.id);
     if (!company) return res.status(404).json({ error: 'Компания не найдена' });
-    if (!(await canManageCompanyShop(company, req.user.id, req.user.role === 'admin'))) {
-      return res.status(403).json({ error: 'Нет прав на управление категориями' });
+    const canEdit = await canManageCompanyShop(
+      company, req.user.id, req.user.role === 'admin', pool, 'can_manage_products'
+    );
+    if (!canEdit) {
+      return res.status(403).json({ error: 'Нет прав на управление категориями (нужно право «Товары»)' });
     }
     const category = await getShopCategory(company.id, req.params.categoryId);
     if (!category) return shopCategoryNotFound(res);
@@ -786,7 +839,11 @@ router.post(
   auth,
   asyncHandler(async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
-    const role = req.body?.role === 'owner' ? 'owner' : 'moderator';
+    const rawRole = req.body?.role;
+    if (rawRole !== undefined && rawRole !== null && rawRole !== '' && rawRole !== 'owner' && rawRole !== 'moderator') {
+      return res.status(400).json({ error: 'Недопустимая роль приглашения' });
+    }
+    const role = rawRole === 'owner' ? 'owner' : 'moderator';
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
       return res.status(400).json({ error: 'Укажите корректный email' });
     }
@@ -902,45 +959,101 @@ router.delete(
 );
 
 // POST /api/companies/join/:code (auth) — вступить в компанию по ссылке.
+// Приглашение с ролью owner — это передача владения: при вступлении прежний
+// владелец становится модератором, companies.user_id обновляется, а новый
+// владелец получает запись owner. Всё в одной транзакции, чтобы не оставить
+// компанию с двумя владельцами или без владельца.
 router.post(
   '/join/:code',
   auth,
   asyncHandler(async (req, res) => {
-    const code = req.params.code;
-    const invite = (await pool.query(
-      `SELECT * FROM company_invites WHERE code = $1 AND used_at IS NULL AND expires_at > now()`,
-      [code]
-    )).rows[0];
+    const code = String(req.params.code || '');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // FOR UPDATE: одно и то же приглашение нельзя принять дважды.
+      const invite = (await client.query(
+        `SELECT * FROM company_invites WHERE code = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
+        [code]
+      )).rows[0];
 
-    if (!invite) return res.status(410).json({ error: 'Приглашение недействительно или истекло' });
-    if (invite.user_id !== req.user.id) {
-      return res.status(403).json({ error: 'Это приглашение не для вас' });
-    }
+      if (!invite) {
+        await client.query('ROLLBACK');
+        return res.status(410).json({ error: 'Приглашение недействительно или истекло' });
+      }
+      if (invite.user_id !== req.user.id) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Это приглашение не для вас' });
+      }
 
-    // Уже в компании?
-    const existing = (await pool.query(
-      `SELECT 1 FROM company_members WHERE company_id = $1 AND user_id = $2`,
-      [invite.company_id, req.user.id]
-    )).rows;
-    if (existing.length > 0) {
-      await pool.query('UPDATE company_invites SET used_at = now(), used_by = $1 WHERE id = $2', [
+      // Уже в компании?
+      const existing = (await client.query(
+        `SELECT 1 FROM company_members WHERE company_id = $1 AND user_id = $2`,
+        [invite.company_id, req.user.id]
+      )).rows;
+      if (existing.length > 0) {
+        await client.query('UPDATE company_invites SET used_at = now(), used_by = $1 WHERE id = $2', [
+          req.user.id,
+          invite.id,
+        ]);
+        await client.query('COMMIT');
+        return res.json({ message: 'Вы уже в компании' });
+      }
+
+      if (invite.role === 'owner') {
+        // Блокируем компанию и передаём владение.
+        await client.query('SELECT id FROM companies WHERE id = $1 FOR UPDATE', [invite.company_id]);
+        await client.query(
+          `UPDATE company_members
+              SET role = 'moderator', updated_at = now()
+            WHERE company_id = $1 AND role = 'owner' AND user_id <> $2`,
+          [invite.company_id, req.user.id]
+        );
+        await client.query(
+          'UPDATE companies SET user_id = $2 WHERE id = $1',
+          [invite.company_id, req.user.id]
+        );
+        await client.query(
+          `INSERT INTO company_members
+             (company_id, user_id, role, can_manage_products, can_manage_listings,
+              can_manage_orders, can_manage_stories, can_respond_reviews)
+           VALUES ($1, $2, 'owner', true, true, true, true, true)
+           ON CONFLICT (company_id, user_id) DO UPDATE SET
+             role = 'owner',
+             can_manage_products = true,
+             can_manage_listings = true,
+             can_manage_orders = true,
+             can_manage_stories = true,
+             can_respond_reviews = true,
+             updated_at = now()`,
+          [invite.company_id, req.user.id]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO company_members (company_id, user_id, role)
+           VALUES ($1, $2, 'moderator')
+           ON CONFLICT (company_id, user_id) DO UPDATE SET role = 'moderator', updated_at = now()`,
+          [invite.company_id, req.user.id]
+        );
+      }
+
+      await client.query('UPDATE company_invites SET used_at = now(), used_by = $1 WHERE id = $2', [
         req.user.id,
         invite.id,
       ]);
-      return res.json({ message: 'Вы уже в компании' });
+      await client.query('COMMIT');
+      res.json({
+        message: invite.role === 'owner'
+          ? 'Вы вступили в компанию как владелец'
+          : 'Вы вступили в компанию',
+        role: invite.role,
+      });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-
-    await pool.query(
-      `INSERT INTO company_members (company_id, user_id, role)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (company_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
-      [invite.company_id, req.user.id, invite.role]
-    );
-    await pool.query('UPDATE company_invites SET used_at = now(), used_by = $1 WHERE id = $2', [
-      req.user.id,
-      invite.id,
-    ]);
-    res.json({ message: 'Вы вступили в компанию', role: invite.role });
   })
 );
 
@@ -1174,6 +1287,10 @@ export function serializePublicCompanyVerification(row) {
     website: row.website ?? '',
     social_links: Array.isArray(row.social_links) ? row.social_links : (row.social_links ?? []),
     address: row.address ?? '',
+    // Город и регион — публичные данные (по ним фильтруются магазины),
+    // без них кабинет показывал «Город не указан» при заполненном поле.
+    city: row.city ?? '',
+    region: row.region ?? '',
     working_hours: row.working_hours ?? {},
     rating: row.rating ?? 0,
     reviews_count: row.reviews_count ?? 0,
@@ -1261,7 +1378,7 @@ router.post(
         type: 'moderation_needed',
         title: 'Новая заявка на проверку компании',
         message: `«${company.name}» ожидает проверки реквизитов`,
-        link: '/admin?tab=companies',
+        link: '/admin/verification',
       }).catch(() => {});
 
       return res.status(201).json({ request: rows[0], verification_status: 'pending' });
@@ -1305,8 +1422,14 @@ router.get(
         WHERE company_id = $1 ORDER BY submitted_at DESC, created_at DESC LIMIT 1`,
       [company.id]
     );
-    return res.json({ ...payload, request: rows[0] || null });
+    const request = rows[0]
+      ? { ...rows[0], documents: signDocumentList(rows[0].documents) }
+      : null;
+    return res.json({ ...payload, request });
   })
 );
+
+// AI-помощник магазина в чате: настройки и тест владельцем компании.
+router.use('/:id/ai-bot', aiBotRouter);
 
 export default router;

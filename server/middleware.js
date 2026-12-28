@@ -1,4 +1,5 @@
 import multer from 'multer';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Centralized error handler.
 export function errorHandler(err, req, res, next) {
-  console.error('[error]', err);
+  console.error('[error]', req.id || '-', err);
 
   if (err && err.name === 'MulterError') {
     return res.status(400).json({ error: `Ошибка загрузки файла: ${err.message}` });
@@ -57,7 +58,9 @@ const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    // Криптостойкое имя: файл лежит в публичном /uploads, и предсказуемый
+    // Math.random-суффикс позволял подбирать чужие вложения.
+    const name = `${Date.now()}-${crypto.randomUUID()}${ext}`;
     cb(null, name);
   },
 });
@@ -99,7 +102,9 @@ const fileFilter = (req, file, cb) => {
 export const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 500 * 1024 * 1024 }, // 500 MB
+  // 50 MB: столько же, сколько разрешает nginx (client_max_body_size 50m).
+  // Прежние 500 MB были и недостижимы через прокси, и опасны для диска.
+  limits: { fileSize: 50 * 1024 * 1024 },
 });
 
 /**

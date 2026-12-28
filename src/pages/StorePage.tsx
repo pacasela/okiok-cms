@@ -6,11 +6,17 @@ import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { ListingCard, ListingCardSkeleton } from '@/components/ListingCard';
 import { ReviewsSection } from '@/components/ReviewsSection';
 import { useSEO } from '@/lib/seo';
-import { fetchProfile, fetchUserListings, findOrCreateConversation } from '@/lib/api';
+import {
+  fetchProfile,
+  fetchUserListings,
+  findOrCreateConversation,
+  subscribeUser,
+  unsubscribeUser,
+} from '@/lib/api';
 import { navigate, redirectToAuthCurrent } from '@/lib/router';
 import type { Profile, Listing, SiteSettings, Category } from '@/lib/types';
 import { formatDate } from '@/lib/utils';
-import { Store, MessageSquare, MapPin, Calendar } from 'lucide-react';
+import { Store, MessageSquare, MapPin, Calendar, Users, UserPlus, Check } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { toast } from '@/components/Toast';
 
@@ -30,6 +36,10 @@ export function StorePage({ userId, settings, categories, onSearch }: StorePageP
   const [profile, setProfile] = useState<Profile | null>(null);
   const [listings, setListings] = useState<Listing[]>([]);
   const [loading, setLoading] = useState(true);
+  // Подписка на продавца: сервер отдаёт счётчик и текущее состояние зрителя.
+  const [subscribed, setSubscribed] = useState(false);
+  const [subscribers, setSubscribers] = useState(0);
+  const [followBusy, setFollowBusy] = useState(false);
 
   useSEO({
     title: profile ? `${profile.business_name || profile.name} — магазин | ${settings?.site_name ?? 'Объявления'}` : 'Магазин',
@@ -40,6 +50,10 @@ export function StorePage({ userId, settings, categories, onSearch }: StorePageP
     fetchProfile(userId)
       .then((p) => {
         setProfile(p);
+        if (p) {
+          setSubscribed(!!p.subscribed);
+          setSubscribers(p.subscribers_count ?? 0);
+        }
         return fetchUserListings(userId);
       })
       .then((l) => {
@@ -66,6 +80,23 @@ export function StorePage({ userId, settings, categories, onSearch }: StorePageP
       navigate(`/messages/${conversation.id}`);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Не удалось начать чат'));
+    }
+  }
+
+  async function toggleFollow() {
+    if (!user) { redirectToAuthCurrent(); return; }
+    if (!profile || user.id === profile.id || followBusy) return;
+    setFollowBusy(true);
+    try {
+      const res = subscribed
+        ? await unsubscribeUser(profile.id)
+        : await subscribeUser(profile.id);
+      setSubscribed(res.subscribed);
+      setSubscribers(res.subscribers_count);
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось изменить подписку'));
+    } finally {
+      setFollowBusy(false);
     }
   }
 
@@ -113,13 +144,29 @@ export function StorePage({ userId, settings, categories, onSearch }: StorePageP
               )}
               <span><Calendar size={14} /> На сайте с {profile ? formatDate(profile.created_at) : ''}</span>
               <span><MapPin size={14} /> {listings[0]?.city ?? 'Россия'}</span>
+              <span>
+                <Users size={14} /> {subscribers}{' '}
+                {subscribers === 1 ? 'подписчик' : 'подписчиков'}
+              </span>
             </div>
           </div>
 
           {user?.id !== userId && (
-            <button type="button" className="btn btn-primary" onClick={contactSeller}>
-              <MessageSquare size={18} /> Написать
-            </button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                className={`btn ${subscribed ? 'btn-tonal' : 'btn-outline'}`}
+                onClick={toggleFollow}
+                disabled={followBusy}
+                aria-pressed={subscribed}
+              >
+                {subscribed ? <Check size={18} /> : <UserPlus size={18} />}
+                {subscribed ? 'Вы подписаны' : 'Подписаться'}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={contactSeller}>
+                <MessageSquare size={18} /> Написать
+              </button>
+            </div>
           )}
         </div>
       </div>

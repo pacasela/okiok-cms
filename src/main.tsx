@@ -6,6 +6,7 @@ import { ThemeProvider } from './lib/theme';
 import { TemplatesProvider, applyActiveTemplate } from './lib/templates';
 import { installGlobalRuntime } from './lib/moduleRuntime';
 import { installCspWatcher } from './lib/csp';
+import { watchForUpdates } from './lib/watchForUpdates';
 import { installOkiOkRuntime, loadActiveModules } from './lib/okiokModules';
 import './index.css';
 // Scoped-стили классификации используют только токены тем OkiOk.
@@ -50,3 +51,6 @@ createRoot(document.getElementById('root')!).render(
 );
 
 removeBootLoader();
+
+// Открытая вкладка не должна оставаться на старой сборке после деплоя.
+watchForUpdates();

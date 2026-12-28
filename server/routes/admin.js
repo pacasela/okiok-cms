@@ -1,8 +1,10 @@
 import express from 'express';
 import pool from '../db.js';
+import { signDocumentList } from '../lib/privateFiles.js';
 import { auth, adminOnly, asyncHandler } from '../auth.js';
 import { getProviderByCode } from '../payments.js';
 import { adjustBalance } from '../balance.js';
+import { isSafeDealsEnabled } from '../safeDealsEnabled.js';
 
 import {
   listCampaigns, createCampaign, updateCampaign, deleteCampaign,
@@ -12,6 +14,10 @@ import { createNotification } from '../notifications.js';
 import { disconnectUser } from '../ws.js';
 import { resolveComplaintAction } from './operator.js';
 import { isShopDomainsEnabled } from '../shopDomainsEnabled.js';
+import { clientIp, logStaffAction } from '../audit.js';
+import { notifySavedSearches } from '../savedSearchNotifier.js';
+import { collectHealth } from '../systemHealth.js';
+import { listCronJobs, runCronJob } from '../cronRegistry.js';
 
 const router = express.Router();
 router.use(auth, adminOnly);
@@ -35,6 +41,29 @@ router.get(
         (SELECT COUNT(*)::int FROM messages) AS total_messages`
     );
     res.json({ dashboard: rows[0] });
+  })
+);
+
+// GET /api/admin/health — состояние системы (память, диск, БД, загрузки).
+router.get(
+  '/health',
+  asyncHandler(async (_req, res) => {
+    res.json(await collectHealth());
+  })
+);
+
+// GET /api/admin/cron — фоновые задачи и состояние в текущей сессии.
+router.get('/cron', (_req, res) => {
+  res.json({ jobs: listCronJobs() });
+});
+
+// POST /api/admin/cron/:id/run — запустить задачу вручную.
+router.post(
+  '/cron/:id/run',
+  asyncHandler(async (req, res) => {
+    const result = await runCronJob(req.params.id);
+    if (!result) return res.status(404).json({ error: 'Задача не найдена' });
+    res.json(result);
   })
 );
 
@@ -79,24 +108,35 @@ router.get(
     `);
 
     const pendingListings = await pool.query(
-      `SELECT id, title, created_at, is_shop_product FROM listings
-       WHERE status IN ('pending','draft')
-         AND is_shop_product IS NOT TRUE
-       ORDER BY created_at DESC LIMIT 50`
+      `SELECT l.id, l.title, l.slug, l.price, l.currency, l.status, l.city, l.images,
+              l.created_at, l.is_shop_product, p.name AS user_name,
+              us.media_url AS story_media_url, us.cover_image AS story_cover_image
+       FROM listings l
+       LEFT JOIN profiles p ON p.id = l.user_id
+       LEFT JOIN LATERAL (
+         SELECT media_url, cover_image FROM user_stories
+          WHERE listing_id = l.id ORDER BY created_at DESC LIMIT 1
+       ) us ON true
+       WHERE l.status IN ('pending','draft')
+       ORDER BY l.created_at DESC LIMIT 50`
     );
-    const openDisputes = await pool.query(
-      `SELECT d.id, d.reason, d.created_at
-       FROM disputes d
-       WHERE d.status = 'open'
-       ORDER BY d.created_at DESC LIMIT 50`
-    );
+    // Безопасные сделки выключены → споры не показываем даже исторические.
+    const safeDealsEnabled = await isSafeDealsEnabled();
+    const openDisputes = safeDealsEnabled
+      ? await pool.query(
+          `SELECT d.id, d.reason, d.created_at
+           FROM disputes d
+           WHERE d.status = 'open'
+           ORDER BY d.created_at DESC LIMIT 50`
+        )
+      : { rows: [] };
 
     const s = stats.rows[0];
     res.json({
       onlineNow: s.online_now ?? 0,
       waiting: {
         pendingListings: s.pending_listings ?? 0,
-        openDisputes: s.open_disputes ?? 0,
+        openDisputes: safeDealsEnabled ? (s.open_disputes ?? 0) : 0,
       },
       registrations: {
         today: s.reg_today ?? 0,
@@ -133,29 +173,53 @@ router.get(
       monthRevenue: Number(s.month_revenue ?? 0),
       openTickets: s.open_tickets ?? 0,
       todayTickets: s.today_tickets ?? 0,
-      disputes: s.open_disputes ?? 0,
-      openDisputes: s.open_disputes ?? 0,
+      disputes: safeDealsEnabled ? (s.open_disputes ?? 0) : 0,
+      openDisputes: safeDealsEnabled ? (s.open_disputes ?? 0) : 0,
+      safeDealsEnabled,
       pendingListingsList: pendingListings.rows,
       openDisputesList: openDisputes.rows,
     });
   })
 );
 
-// GET /api/admin/users — list users
+// GET /api/admin/users — list users (search q, filter role/blocked, total)
 router.get(
   '/users',
   asyncHandler(async (req, res) => {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const q = String(req.query.q ?? req.query.search ?? '').trim();
+    const role = String(req.query.role || '').trim();
+    const blocked = String(req.query.blocked || '').trim();
+    const where = [];
+    const params = [];
+    if (q) {
+      params.push(`%${q}%`);
+      const p = `$${params.length}`;
+      where.push(`(p.name ILIKE ${p} OR p.email ILIKE ${p} OR COALESCE(p.phone, '') ILIKE ${p} OR COALESCE(p.business_name, '') ILIKE ${p})`);
+    }
+    if (['user', 'business', 'admin', 'operator', 'senior_operator'].includes(role)) {
+      params.push(role);
+      where.push(`p.role = $${params.length}`);
+    }
+    if (blocked === 'true' || blocked === '1') where.push('p.is_blocked = true');
+    else if (blocked === 'false' || blocked === '0') where.push('p.is_blocked = false');
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = (await pool.query(
+      `SELECT count(*)::int AS n FROM profiles p ${whereSql}`,
+      params
+    )).rows[0].n;
+    const paging = [...params, limit, offset];
     const { rows } = await pool.query(
-      `SELECT id, email, name, phone, role, business_name, is_blocked,
-              verified, phone_verified, rating, balance, held_amount, created_at
-       FROM profiles
-       ORDER BY created_at DESC
-       LIMIT $1 OFFSET $2`,
-      [limit, offset]
+      `SELECT p.id, p.email, p.name, p.phone, p.role, p.business_name, p.is_blocked,
+              p.verified, p.phone_verified, p.rating, p.balance, p.held_amount, p.created_at
+       FROM profiles p
+       ${whereSql}
+       ORDER BY p.created_at DESC
+       LIMIT $${paging.length - 1} OFFSET $${paging.length}`,
+      paging
     );
-    res.json({ users: rows });
+    res.json({ users: rows, total });
   })
 );
 
@@ -167,7 +231,7 @@ router.patch(
     if (current.rowCount === 0) return res.status(404).json({ error: 'Пользователь не найден' });
     const row = current.rows[0];
 
-    const allowedRoles = new Set(['user', 'business', 'admin', 'operator']);
+    const allowedRoles = new Set(['user', 'business', 'admin', 'operator', 'senior_operator']);
     const role = req.body?.role ?? row.role;
     if (!allowedRoles.has(role)) {
       return res.status(400).json({ error: 'Недопустимая роль' });
@@ -266,25 +330,53 @@ async function notifyShopSubscribers(listing, previousStatus) {
   }
 }
 
-// GET /api/admin/listings
+// GET /api/admin/listings — все объявления и товары шопов (фильтры status/search, total)
 router.get(
   '/listings',
   asyncHandler(async (req, res) => {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const status = String(req.query.status || '').trim();
+    const q = String(req.query.q ?? req.query.search ?? '').trim();
+    const where = [];
+    const params = [];
+    if (status && status !== 'all') {
+      if (status === 'moderation') {
+        where.push(`l.status IN ('pending','draft')`);
+      } else if (status === 'active') {
+        where.push(`l.status IN ('active','boosted')`);
+      } else if (['pending', 'draft', 'blocked', 'completed', 'rejected', 'boosted'].includes(status)) {
+        params.push(status);
+        where.push(`l.status = $${params.length}`);
+      }
+    }
+    if (q) {
+      params.push(`%${q}%`);
+      const p = `$${params.length}`;
+      where.push(`(l.title ILIKE ${p} OR l.slug ILIKE ${p} OR COALESCE(p.name, '') ILIKE ${p})`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = (await pool.query(
+      `SELECT count(*)::int AS n FROM listings l LEFT JOIN profiles p ON p.id = l.user_id ${whereSql}`,
+      params
+    )).rows[0].n;
+    const paging = [...params, limit, offset];
     const { rows } = await pool.query(
       `SELECT l.*, p.name AS user_name, c.name AS category_name,
               us.media_url AS story_media_url, us.cover_image AS story_cover_image
        FROM listings l
        LEFT JOIN profiles p ON p.id = l.user_id
        LEFT JOIN categories c ON c.id = l.category_id
-       LEFT JOIN user_stories us ON us.listing_id = l.id
-       WHERE l.is_shop_product IS NOT TRUE
+       LEFT JOIN LATERAL (
+         SELECT media_url, cover_image FROM user_stories
+          WHERE listing_id = l.id ORDER BY created_at DESC LIMIT 1
+       ) us ON true
+       ${whereSql}
        ORDER BY l.created_at DESC
-       LIMIT $1 OFFSET $2`,
-      [limit, offset]
+       LIMIT $${paging.length - 1} OFFSET $${paging.length}`,
+      paging
     );
-    res.json({ listings: rows });
+    res.json({ listings: rows, total });
   })
 );
 
@@ -322,6 +414,11 @@ router.patch(
     await logModerationEvent(req.params.id, before.rows[0]?.status, status, req.user?.id, reason);
     await notifyListingModerated(rows[0]);
     await notifyShopSubscribers(rows[0], before.rows[0]?.status);
+    // Новое активное объявление может подходить под сохранённые поиски
+    // пользователей (подписка на поиск) — уведомляем, не блокируя ответ.
+    if (['active', 'boosted'].includes(status) && !['active', 'boosted'].includes(before.rows[0]?.status)) {
+      notifySavedSearches(rows[0]).catch(() => {});
+    }
     res.json({ listing: rows[0] });
   })
 );
@@ -380,6 +477,9 @@ router.post(
     await logModerationEvent(req.params.id, before.rows[0]?.status, status, req.user?.id, reason);
     await notifyListingModerated(rows[0]);
     await notifyShopSubscribers(rows[0], before.rows[0]?.status);
+    if (['active', 'boosted'].includes(status) && !['active', 'boosted'].includes(before.rows[0]?.status)) {
+      notifySavedSearches(rows[0]).catch(() => {});
+    }
     res.json({ listing: rows[0] });
   })
 );
@@ -390,7 +490,13 @@ router.post(
   asyncHandler(async (req, res) => {
     const { blocked } = req.body || {};
     const { rows } = await pool.query(
-      'UPDATE profiles SET is_blocked = $1 WHERE id = $2 RETURNING id, email, name, role, is_blocked',
+      `UPDATE profiles
+          SET is_blocked = $1,
+              -- Разблокировка обнуляет страйки: иначе аккаунт заблокируется
+              -- снова при следующей же подтверждённой жалобе.
+              strikes = CASE WHEN $1 THEN strikes ELSE 0 END
+        WHERE id = $2
+        RETURNING id, email, name, role, is_blocked, strikes`,
       [!!blocked, req.params.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Пользователь не найден' });
@@ -411,30 +517,42 @@ router.post(
   })
 );
 
-// GET /api/admin/companies — all companies (optionally filter by status)
+// GET /api/admin/companies — all companies (filter by status, search q, total)
 router.get(
   '/companies',
   asyncHandler(async (req, res) => {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
     const status = req.query.status ? String(req.query.status) : null;
-    const params = [limit, offset];
-    let statusSql = '';
+    const q = String(req.query.q ?? req.query.search ?? '').trim();
+    const where = [];
+    const params = [];
     if (status) {
-      params.unshift(status);
-      statusSql = 'WHERE c.status = $1';
+      params.push(status);
+      where.push(`c.status = $${params.length}`);
     }
+    if (q) {
+      params.push(`%${q}%`);
+      const p = `$${params.length}`;
+      where.push(`(c.name ILIKE ${p} OR COALESCE(c.inn, '') ILIKE ${p} OR COALESCE(p.name, '') ILIKE ${p})`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = (await pool.query(
+      `SELECT count(*)::int AS n FROM companies c LEFT JOIN profiles p ON p.id = c.user_id ${whereSql}`,
+      params
+    )).rows[0].n;
+    const paging = [...params, limit, offset];
     const { rows } = await pool.query(
       `SELECT c.*, p.name AS owner_name,
               (SELECT COUNT(*)::int FROM listings l WHERE l.company_id = c.id AND l.status IN ('active','boosted')) AS listings_count
        FROM companies c
        LEFT JOIN profiles p ON p.id = c.user_id
-       ${statusSql}
+       ${whereSql}
        ORDER BY c.created_at DESC
-       LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params
+       LIMIT $${paging.length - 1} OFFSET $${paging.length}`,
+      paging
     );
-    res.json({ companies: rows });
+    res.json({ companies: rows, total });
   })
 );
 
@@ -501,7 +619,9 @@ router.get(
          JOIN companies c ON c.id = r.company_id
          LEFT JOIN profiles p ON p.id = c.user_id
         WHERE r.status = 'pending'
-        ORDER BY r.submitted_at ASC, r.id ASC
+        -- Оплаченная «ускоренная проверка» действительно поднимает заявку
+        -- в очереди, а не просто рисует бейдж в админке.
+        ORDER BY has_fast_track DESC, r.submitted_at ASC, r.id ASC
         LIMIT $1 OFFSET $2`,
       [limit, offset]
     );
@@ -568,7 +688,11 @@ router.get(
         ORDER BY r.submitted_at DESC, r.created_at DESC`,
       [req.params.companyId]
     );
-    res.json({ company, requests: rows });
+    // Документы лежат приватно: отдаём админке короткоживущие подписанные ссылки.
+    res.json({
+      company,
+      requests: rows.map((r) => ({ ...r, documents: signDocumentList(r.documents) })),
+    });
   })
 );
 
@@ -1412,6 +1536,23 @@ router.post(
       user_id, amt, direction, `manual:${req.user.id}`,
       comment || (direction === 'topup' ? 'Ручное пополнение администратором' : 'Списание администратором')
     );
+    await logStaffAction({
+      actor: req.user,
+      action: 'balance.manual',
+      entityType: 'user',
+      entityId: user_id,
+      details: { amount: amt, direction, comment: comment || null },
+      ip: clientIp(req),
+    });
+    await createNotification({
+      userId: user_id,
+      type: 'payment',
+      title: direction === 'topup'
+        ? 'Баланс пополнен администратором'
+        : 'Списание с баланса администратором',
+      message: `${direction === 'topup' ? '+' : '−'}${amt} ₽${comment ? `. ${comment}` : ''}`,
+      link: '/wallet',
+    }).catch((err) => console.error('[admin] balance notify:', err.message));
     res.json({ balance: result });
   })
 );
@@ -1506,12 +1647,15 @@ router.get(
                 WHEN 'message' THEN LEFT(m.body, 120)
                 WHEN 'story' THEN COALESCE(NULLIF(cs.caption, ''), NULLIF(us.caption, ''), 'Сторис')
                 WHEN 'review' THEN COALESCE(NULLIF(r.title, ''), NULLIF(LEFT(r.comment, 120), ''), 'Отзыв')
+                WHEN 'story_reply' THEN COALESCE(NULLIF(LEFT(sr.message, 120), ''), 'Комментарий')
                 WHEN 'auction' THEN al.title
                 WHEN 'conversation' THEN conv.subject
                 ELSE t.name
               END AS target_name,
               l.title AS target_listing_title,
-              LEFT(r.comment, 200) AS target_review_text
+              LEFT(r.comment, 200) AS target_review_text,
+              LEFT(sr.message, 200) AS target_reply_text,
+              sra.name AS target_reply_author
        FROM complaints c
        LEFT JOIN profiles p ON p.id = c.reporter_id
        LEFT JOIN profiles t ON t.id = c.target_user_id
@@ -1521,6 +1665,8 @@ router.get(
        LEFT JOIN company_stories cs ON cs.id = c.story_id
        LEFT JOIN user_stories us ON us.id = c.story_id
        LEFT JOIN reviews r ON r.id = c.review_id
+       LEFT JOIN story_replies sr ON sr.id = c.story_reply_id
+       LEFT JOIN profiles sra ON sra.id = sr.user_id
        LEFT JOIN auctions a ON a.id = c.auction_id
        LEFT JOIN listings al ON al.id = a.ad_id
        LEFT JOIN conversations conv ON conv.id = c.conversation_id

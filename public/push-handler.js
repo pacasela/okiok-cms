@@ -7,6 +7,41 @@
 (function () {
   'use strict';
 
+  function urlBase64ToUint8Array(base64String) {
+    var padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    var base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    var rawData = atob(base64);
+    var outputArray = new Uint8Array(rawData.length);
+    for (var i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+    return outputArray;
+  }
+
+  // Браузер перевыпустил подписку (ротация endpoint/ключей) — переподписываем
+  // на сервере, иначе админ тихо перестал бы получать пуши.
+  self.addEventListener('pushsubscriptionchange', function (event) {
+    event.waitUntil(
+      (async function () {
+        try {
+          var res = await fetch('/api/push/vapid-key', { credentials: 'include' });
+          var data = await res.json();
+          if (!data || !data.key) return;
+          var sub = await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(data.key),
+          });
+          await fetch('/api/push/subscribe', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sub.toJSON()),
+          });
+        } catch (e) {
+          /* повторится при следующем визите админки */
+        }
+      })()
+    );
+  });
+
   self.addEventListener('push', function (event) {
     if (!event.data) return;
     var payload = {};

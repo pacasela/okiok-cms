@@ -17,7 +17,12 @@ import {
   addFavorite,
   removeFavorite,
   findOrCreateConversation,
+  fetchListingChanges,
+  updateListing,
+  deleteListing,
+  type ListingChange,
 } from '@/lib/api';
+import { Modal } from '@/components/Modal';
 import { ReportButton } from '@/components/ReportButton';
 import { ReviewsSection } from '@/components/ReviewsSection';
 import type { Listing, SiteSettings, Category } from '@/lib/types';
@@ -38,6 +43,7 @@ import {
   Store,
   Flag,
   Tag,
+  Trash2,
 } from 'lucide-react';
 
 interface ListingDetailPageProps {
@@ -61,6 +67,15 @@ export function ListingDetailPage({ slug, settings, categories, onSearch }: List
   const [showPhone, setShowPhone] = useState(false);
   const [sellerListings, setSellerListings] = useState<Listing[]>([]);
   const [similarListings, setSimilarListings] = useState<Listing[]>([]);
+  // Быстрые действия владельца прямо на странице объявления.
+  const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [formTitle, setFormTitle] = useState('');
+  const [formPrice, setFormPrice] = useState('');
+  const [formDescription, setFormDescription] = useState('');
+  const [formCity, setFormCity] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const notFound = !loading && !listing;
   // Structured data пересоздаётся только при реальном изменении объявления,
@@ -158,6 +173,21 @@ export function ListingDetailPage({ slug, settings, categories, onSearch }: List
     };
   }, [user, listing]);
 
+  // История изменений объявления — только для владельца.
+  const [changes, setChanges] = useState<ListingChange[]>([]);
+  useEffect(() => {
+    if (!listing || !user || user.id !== listing.user_id) return;
+    let cancelled = false;
+    fetchListingChanges(listing.id)
+      .then((rows) => {
+        if (!cancelled) setChanges(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [listing, user]);
+
   async function toggleFav() {
     if (!user) {
       redirectToAuthCurrent();
@@ -207,6 +237,61 @@ export function ListingDetailPage({ slug, settings, categories, onSearch }: List
         .writeText(url)
         .then(() => toast.success('Ссылка скопирована'))
         .catch(() => toast.error('Не удалось скопировать ссылку'));
+    }
+  }
+
+  function openEdit() {
+    if (!listing) return;
+    setFormTitle(listing.title ?? '');
+    setFormPrice(String(listing.price ?? ''));
+    setFormDescription(listing.description ?? '');
+    setFormCity(listing.city ?? '');
+    setEditOpen(true);
+  }
+
+  async function saveEdit() {
+    if (!listing) return;
+    if (!formTitle.trim()) {
+      toast.error('Введите название объявления');
+      return;
+    }
+    const price = Number(formPrice.replace(',', '.'));
+    if (!Number.isFinite(price) || price < 0) {
+      toast.error('Некорректная цена');
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await updateListing(listing.id, {
+        title: formTitle.trim(),
+        price,
+        description: formDescription.trim(),
+        city: formCity.trim(),
+      });
+      setListing(updated);
+      setEditOpen(false);
+      toast.success(
+        updated.status === 'pending'
+          ? 'Сохранено. Объявление отправлено на повторную проверку'
+          : 'Объявление обновлено'
+      );
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось сохранить объявление'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!listing) return;
+    setDeleting(true);
+    try {
+      await deleteListing(listing.id);
+      toast.success('Объявление удалено');
+      navigate('/');
+    } catch (e) {
+      toast.error(getErrorMessage(e, 'Не удалось удалить объявление'));
+      setDeleting(false);
     }
   }
 
@@ -416,17 +501,51 @@ export function ListingDetailPage({ slug, settings, categories, onSearch }: List
             </div>
 
             <h1 className="ok-detail-title">{listing.title}</h1>
-            <div className="ok-detail-price">{formatPrice(listing.price, listing.currency)}</div>
+            <div className="ok-detail-price">
+              {Number(listing.old_price) > Number(listing.price) && (
+                <span className="ok-price-old">{formatPrice(Number(listing.old_price), listing.currency)}</span>
+              )}
+              {formatPrice(listing.price, listing.currency)}
+            </div>
 
             {isOwner ? (
               <div className="ok-detail-actions">
                 <p className="ok-muted">Это ваше объявление.</p>
-                <button type="button" className="btn btn-outline" onClick={() => navigate(`/edit/${listing.id}`)}>
+                <button type="button" className="btn btn-outline" onClick={openEdit}>
                   Редактировать
+                </button>
+                <button type="button" className="btn btn-danger" onClick={() => setDeleteOpen(true)}>
+                  <Trash2 size={16} />
+                  Удалить
                 </button>
                 <button type="button" className="btn btn-primary" onClick={() => navigate(`/promote/${listing.id}`)}>
                   Продвинуть
                 </button>
+                {changes.length > 0 && (
+                  <details className="ok-detail-history">
+                    <summary>История изменений ({changes.length})</summary>
+                    <ul>
+                      {changes.map((c) => (
+                        <li key={c.id}>
+                          <span className="ok-muted">{formatDate(c.created_at)}</span>
+                          {c.action === 'price' ? (
+                            <>
+                              {' '}Цена: <s>{formatPrice(Number(c.old_value?.price ?? 0), listing.currency)}</s>
+                              {' → '}
+                              <strong>{formatPrice(Number(c.new_value?.price ?? 0), listing.currency)}</strong>
+                            </>
+                          ) : (
+                            <>
+                              {' '}Статус: {getStatusLabel(String(c.old_value?.status ?? ''))}
+                              {' → '}
+                              {getStatusLabel(String(c.new_value?.status ?? ''))}
+                            </>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
             ) : (
               <div className="ok-detail-actions">
@@ -505,7 +624,7 @@ export function ListingDetailPage({ slug, settings, categories, onSearch }: List
           <div className="ok-safety">
             <div className="ok-safety-head">
               <Shield size={18} />
-              <strong>Безопасная сделка</strong>
+              <strong>Как не попасть на мошенника</strong>
             </div>
             <ul>
               <li>Проверяйте товар при встрече</li>
@@ -549,6 +668,64 @@ export function ListingDetailPage({ slug, settings, categories, onSearch }: List
           <ReviewsSection targetType="listing" targetId={listing.id} />
         </section>
       )}
+
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} title="Редактировать объявление" size="md">
+        <label className="label">Название</label>
+        <input
+          className="input mb-3"
+          value={formTitle}
+          onChange={(e) => setFormTitle(e.target.value)}
+          maxLength={200}
+        />
+        <label className="label">Цена, ₽</label>
+        <input
+          className="input mb-3"
+          value={formPrice}
+          onChange={(e) => setFormPrice(e.target.value)}
+          inputMode="decimal"
+        />
+        <label className="label">Город</label>
+        <input
+          className="input mb-3"
+          value={formCity}
+          onChange={(e) => setFormCity(e.target.value)}
+          maxLength={120}
+        />
+        <label className="label">Описание</label>
+        <textarea
+          className="input mb-3 resize-none"
+          rows={5}
+          value={formDescription}
+          onChange={(e) => setFormDescription(e.target.value)}
+          maxLength={10000}
+        />
+        <p className="ok-muted" style={{ fontSize: 12, marginBottom: 12 }}>
+          После изменения содержимого объявление может уйти на повторную проверку модератором.
+        </p>
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-outline flex-1" onClick={() => setEditOpen(false)} disabled={saving}>
+            Отмена
+          </button>
+          <button type="button" className="btn btn-primary flex-1" onClick={saveEdit} disabled={saving}>
+            {saving ? 'Сохранение…' : 'Сохранить'}
+          </button>
+        </div>
+      </Modal>
+
+      <Modal open={deleteOpen} onClose={() => setDeleteOpen(false)} title="Удалить объявление?" size="sm">
+        <p style={{ fontSize: 14, lineHeight: 1.6, marginBottom: 16 }}>
+          Объявление будет удалено навсегда, вместе с ним пропадут избранное и связанные отзывы.
+          Действие необратимо.
+        </p>
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-outline flex-1" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+            Отмена
+          </button>
+          <button type="button" className="btn btn-danger flex-1" onClick={confirmDelete} disabled={deleting}>
+            {deleting ? 'Удаление…' : 'Удалить'}
+          </button>
+        </div>
+      </Modal>
 
     </AppLayout>
   );

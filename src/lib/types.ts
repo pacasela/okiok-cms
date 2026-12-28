@@ -23,6 +23,9 @@ export interface Company {
   website: string;
   social_links: SocialLink[];
   address: string;
+  /** Город и регион магазина (для фильтров и ленты шопсов). */
+  city?: string;
+  region?: string;
   working_hours: WorkingHours;
   rating: number;
   reviews_count: number;
@@ -274,6 +277,13 @@ export interface Profile {
   held_amount?: number;
   bonus_balance?: number;
   birthday?: string | null;
+  /** Страйки за подтверждённые жалобы (автоблокировка при лимите). */
+  strikes?: number;
+  /** Запрошено удаление аккаунта: удалится через 30 дней, можно отменить. */
+  deletion_requested_at?: string | null;
+  /** Подписчики профиля и подписан ли текущий зритель (GET /profiles/:id). */
+  subscribers_count?: number;
+  subscribed?: boolean;
 }
 
 export interface AdminUser extends Profile {
@@ -475,6 +485,8 @@ export interface Listing {
   slug: string;
   description: string;
   price: number;
+  /** Прежняя цена до снижения: показывается зачёркнутой, если больше price. */
+  old_price?: number | null;
   currency: string;
   category_id: string | null;
   /** Сценарий, под которым объявление опубликовано (для старых записей может быть null). */
@@ -508,6 +520,10 @@ export interface Listing {
   profiles?: Profile;
   categories?: Category;
   company_id?: string | null;
+  /** Slug компании-продавца (для объявлений магазина). */
+  company_slug?: string | null;
+  /** Роль продавца: `business` — объявление компании. */
+  seller_role?: string | null;
   companies?: Company;
   type?: ListingType;
   /** Товар создан внутри шопса — в ленте объявлений не показывается. */
@@ -622,6 +638,8 @@ export interface Message {
   created_at: string;
   attachments?: Attachment[];
   sender_name?: string;
+  /** Сообщение сгенерировал AI-помощник магазина (бейдж «AI» в чате). */
+  is_ai?: boolean;
 }
 
 export interface Notification {
@@ -682,6 +700,8 @@ export interface SiteSettings {
   mail_enabled?: boolean;
   /** Глобальный включатель услуги поддоменов магазинов (покупка/аренда). */
   shop_domains_enabled?: boolean;
+  /** Безопасные сделки (escrow). Выключено — сделки и споры скрыты, выплаты запрещены. */
+  safe_deals_enabled?: boolean;
   /** Умный поиск: разбиение на слова, синонимы, релевантность. */
   search_smart_enabled?: boolean;
   /** Нечёткий поиск (опечатки) через pg_trgm. */
@@ -880,6 +900,7 @@ export type ComplaintTargetType =
   | 'message'
   | 'store'
   | 'story'
+  | 'story_reply'
   | 'review'
   | 'user'
   | 'auction'
@@ -894,7 +915,8 @@ export type ComplaintAction =
   | 'block_store'
   | 'delete_message'
   | 'hide_story'
-  | 'hide_review';
+  | 'hide_review'
+  | 'delete_reply';
 
 export interface RatingAggregate {
   target_type: ReviewTargetType;
@@ -1045,6 +1067,8 @@ export interface ShopFeedItem {
     avatar: string;
     /** user_id владельца (для кнопки «написать продавцу»). */
     user_id: string;
+    /** Зритель может отвечать от лица компании (владелец/модератор). */
+    can_comment_as_company?: boolean;
   };
   product: {
     id: string;
@@ -1055,7 +1079,7 @@ export interface ShopFeedItem {
   } | null;
   likes: { count: number; liked: boolean };
   replies_count: number;
-  /** Подписан ли текущий пользователь на магазин (null — личный шопс). */
+  /** Подписан ли текущий пользователь на магазин или продавца. */
   subscribed: boolean | null;
   /**
    * Товар закончился. Шопс остаётся в ленте как витрина, карточка
@@ -1063,6 +1087,14 @@ export interface ShopFeedItem {
    * Есть только у шопсов компании — у личных состояния нет.
    */
   is_out_of_stock?: boolean;
+  /** Город шопса/магазина/товара — для проверки локальных рекомендаций. */
+  story_city?: string | null;
+  /** Категория привязанного товара (сигнал «похожее» в рекомендациях). */
+  category_id?: string | null;
+  /** Магазин рекомендован администрацией. */
+  is_recommended?: boolean;
+  /** Текущий зритель уже смотрел этот шопс (понижается в ленте). */
+  viewer_viewed?: boolean;
 }
 
 // ===================== Telegram settings (категории) =====================
@@ -1152,6 +1184,12 @@ export interface MyCompany {
   slug: string;
   logo: string;
   role: 'owner' | 'moderator';
+  is_owner?: boolean;
+  can_manage_products?: boolean;
+  can_manage_listings?: boolean;
+  can_manage_orders?: boolean;
+  can_manage_stories?: boolean;
+  can_respond_reviews?: boolean;
   status?: 'pending' | 'active' | 'rejected';
   is_active?: boolean;
   is_verified?: boolean;
@@ -1159,6 +1197,14 @@ export interface MyCompany {
   verified_at?: string | null;
   rating?: number;
   cover_image?: string;
+  description?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  website?: string | null;
+  address?: string | null;
+  city?: string | null;
+  working_hours?: Record<string, string> | null;
+  social_links?: SocialLink[] | null;
 }
 
 // ===================== Форум и роли команды =====================

@@ -1,12 +1,17 @@
 import express from 'express';
 import fs from 'node:fs';
+import path from 'node:path';
 import rateLimit from 'express-rate-limit';
 import pool from '../db.js';
 import { auth, adminOnly, supportAgent, asyncHandler } from '../auth.js';
-import { upload, sniffUploadedFile } from '../middleware.js';
+import { isUuid } from '../errors.js';
+import { upload, sniffUploadedFile, uploadDir } from '../middleware.js';
 import { createNotification, sendAdminNotifications, sendStaffNotifications } from '../notifications.js';
 
 import { broadcastToRoom, sendToUser } from '../ws.js';
+import { TICKET_STATUSES } from '../supportUtils.js';
+import { privateFilePath, storePrivateFile } from '../lib/privateFiles.js';
+import { maybeReplyWithBot } from '../aiBot.js';
 
 const router = express.Router();
 
@@ -51,9 +56,10 @@ function serverAttachmentMime(file) {
   return ATTACHMENT_MIME[ext] || 'application/octet-stream';
 }
 
-// Operators may only change tickets assigned to them; admins may change any.
+// Operators may only change tickets assigned to them; senior operators and
+// admins may change any.
 function canManageTicket(conv, user) {
-  return user.role === 'admin' || conv.assigned_operator_id === user.id;
+  return ['admin', 'senior_operator'].includes(user.role) || conv.assigned_operator_id === user.id;
 }
 
 // Shared guard for every ticket mutation below.
@@ -79,45 +85,61 @@ async function canAccess(conversationId, user) {
   const conv = rows[0];
   if (!conv) return { conv: null, allowed: false, isAdmin: false };
 
-  const isStaff = user.role === 'admin' || user.role === 'operator';
-  if (isStaff && conv.is_support) return { conv, allowed: true, isAdmin: user.role === 'admin', isStaff };
+  const isStaff = ['admin', 'operator', 'senior_operator'].includes(user.role);
+  if (isStaff && conv.is_support) {
+    // Не любой оператор, а назначенный/старший/админ или общая очередь.
+    const canManage = user.role === 'admin' || user.role === 'senior_operator'
+      || conv.assigned_operator_id === user.id || !conv.assigned_operator_id;
+    return { conv, allowed: canManage, isAdmin: user.role === 'admin', isStaff };
+  }
 
   const participant = conv.buyer_id === user.id || conv.seller_id === user.id;
   return { conv, allowed: participant, isAdmin: user.role === 'admin', isStaff };
+}
+
+// Приватное вложение отдаётся только через авторизованный маршрут, а не
+// по публичной/подписанной ссылке: доступ проверяется по сессии и участию.
+function privateAttachmentUrl(attachment) {
+  const stored = String(attachment?.file_path || '');
+  return stored.startsWith('/api/upload/private/')
+    ? `/api/conversations/attachments/${attachment.id}`
+    : stored;
 }
 
 // Fetch attachments for a message (or all messages in a conversation).
 async function attachmentsForMessages(messageIds) {
   if (!messageIds || messageIds.length === 0) return {};
   const { rows } = await pool.query(
-    `SELECT id, message_id, file_path, file_name, mime_type, size, created_at
+    `SELECT id, message_id, file_path, file_name, mime_type, size, duration_seconds, created_at
      FROM attachments WHERE message_id = ANY($1::uuid[])`,
     [messageIds]
   );
   const map = {};
   for (const a of rows) {
     if (!map[a.message_id]) map[a.message_id] = [];
-    map[a.message_id].push(a);
+    map[a.message_id].push({ ...a, file_path: privateAttachmentUrl(a) });
   }
   return map;
 }
 
 // Batch-enrich many conversations with last_message / unread_count / other party,
 // auction and listing info using a fixed small number of queries (avoid N+1).
-async function decorateConversations(convList, currentUserId, isAdmin) {
+async function decorateConversations(convList, currentUserId, isAdmin, includeInternal = false) {
   if (!convList || convList.length === 0) return [];
 
   const ids = convList.map((c) => c.id);
   const map = new Map(convList.map((c) => [c.id, c]));
 
   // 1) Last message per conversation (DISTINCT ON keeps the newest).
+  // Internal staff notes are excluded unless the caller is staff.
   const lmRes = await pool.query(
     `SELECT DISTINCT ON (conversation_id)
-            conversation_id, body, created_at, sender_id, sender_type
+            conversation_id, body, created_at, sender_id, sender_type, is_internal
      FROM messages
      WHERE conversation_id = ANY($1::uuid[])
+       AND (is_internal = false OR $2 = true)
      ORDER BY conversation_id, created_at DESC`,
-    [ids]
+    [ids, includeInternal]
   );
   const lastMsg = new Map();
   for (const m of lmRes.rows) {
@@ -131,8 +153,9 @@ async function decorateConversations(convList, currentUserId, isAdmin) {
             conversation_id, body
      FROM messages
      WHERE conversation_id = ANY($1::uuid[])
+       AND (is_internal = false OR $2 = true)
      ORDER BY conversation_id, created_at ASC`,
-    [ids]
+    [ids, includeInternal]
   );
   const firstMsg = new Map();
   for (const m of fmRes.rows) {
@@ -148,9 +171,10 @@ async function decorateConversations(convList, currentUserId, isAdmin) {
        WHERE conversation_id = ANY($1::uuid[])
          AND sender_id != $2
          AND (sender_type != 'admin' OR $3 = true)
+         AND (is_internal = false OR $4 = true)
          AND read_at IS NULL
        GROUP BY conversation_id`,
-      [ids, currentUserId, isAdmin]
+      [ids, currentUserId, isAdmin, includeInternal]
     );
     urRows = urRes.rows;
   }
@@ -167,7 +191,7 @@ async function decorateConversations(convList, currentUserId, isAdmin) {
   const profileMap = new Map();
   if (profileIds.size > 0) {
     const pRes = await pool.query(
-      `SELECT id, name, email, business_name, role FROM profiles WHERE id = ANY($1::uuid[])`,
+      `SELECT id, name, email, business_name, role, avatar FROM profiles WHERE id = ANY($1::uuid[])`,
       [[...profileIds]]
     );
     for (const p of pRes.rows) profileMap.set(p.id, p);
@@ -244,14 +268,22 @@ async function decorateConversations(convList, currentUserId, isAdmin) {
 
     let otherId = null;
     if (c.is_support) {
-      otherId = isAdmin ? c.buyer_id : c.seller_id;
+      // The user sees the operator handling their ticket; staff see the user.
+      otherId = c.buyer_id === currentUserId ? c.assigned_operator_id : c.buyer_id;
       if (otherId) {
         const p = profileMap.get(otherId);
         conv.other_participant = p
           ? { ...p, name: p.name || 'Поддержка' }
           : null;
       } else {
-        conv.other_participant = { id: null, name: 'Поддержка', email: '', business_name: '', role: 'admin' };
+        conv.other_participant = {
+          id: null,
+          name: 'Поддержка',
+          email: '',
+          business_name: '',
+          role: 'admin',
+          avatar: null,
+        };
       }
     } else {
       otherId = c.buyer_id === currentUserId ? c.seller_id : c.buyer_id;
@@ -266,8 +298,8 @@ async function decorateConversations(convList, currentUserId, isAdmin) {
 
 // Enrich a conversation row with last_message / unread_count / other party.
 // `currentUserId` is used to compute unread and the "other" participant.
-async function decorateConversation(c, currentUserId, isAdmin) {
-  const [conv] = await decorateConversations([c], currentUserId, isAdmin);
+async function decorateConversation(c, currentUserId, isAdmin, includeInternal = false) {
+  const [conv] = await decorateConversations([c], currentUserId, isAdmin, includeInternal);
   return conv ?? { ...c };
 }
 
@@ -289,7 +321,8 @@ router.get(
     );
 
     const isAdmin = req.user.role === 'admin';
-    const decorated = await decorateConversations(rows, req.user.id, isAdmin);
+    // Personal list: internal staff notes stay hidden even for staff accounts.
+    const decorated = await decorateConversations(rows, req.user.id, isAdmin, false);
     res.json({ conversations: decorated });
   })
 );
@@ -377,8 +410,8 @@ router.post(
 
     // The user is the buyer; support tickets have no seller.
     const { rows } = await pool.query(
-      `INSERT INTO conversations (buyer_id, seller_id, conversation_type, is_support, subject, ticket_status)
-       VALUES ($1, NULL, 'support', true, $2, 'open')
+      `INSERT INTO conversations (buyer_id, seller_id, conversation_type, is_support, subject, ticket_status, due_at)
+       VALUES ($1, NULL, 'support', true, $2, 'open', now() + interval '24 hours')
        RETURNING *`,
       [req.user.id, subject]
     );
@@ -398,11 +431,11 @@ router.post(
 
         // Attach file if present (multipart file field "file")
         if (req.file) {
-          const url = `/uploads/${req.file.filename}`;
+          const { storedPath } = storePrivateFile(req.file.path, req.file.originalname);
           await pool.query(
             `INSERT INTO attachments (message_id, file_path, file_name, mime_type, size)
              VALUES ($1, $2, $3, $4, $5)`,
-            [firstMessage.id, url, req.file.originalname, serverAttachmentMime(req.file), req.file.size]
+            [firstMessage.id, storedPath, req.file.originalname, serverAttachmentMime(req.file), req.file.size]
           );
         }
       } catch (err) {
@@ -412,17 +445,17 @@ router.post(
         }
         throw err;
       }
-
-      // Notify all admins about the new ticket
-      await sendAdminNotifications({
-        type: 'support',
-        title: `Новое обращение: ${subject}`,
-        message: body || 'Вложение',
-        link: `/admin?tab=support&id=${conv.id}`,
-      });
     }
 
-    const decorated = await decorateConversation(conv, req.user.id, false);
+    // Notify all admins about the new ticket (даже если тикет без текста/вложения).
+    sendAdminNotifications({
+      type: 'support',
+      title: `Новое обращение: ${subject}`,
+      message: body || (req.file ? 'Вложение' : 'Без текста'),
+      link: '/admin/support',
+    }).catch((e) => console.error('[chats] admin notification:', e.message));
+
+    const decorated = await decorateConversation(conv, req.user.id, false, true);
     res.status(201).json({ conversation: decorated, message: firstMessage });
   })
 );
@@ -478,7 +511,7 @@ router.get(
       [...params, limit, offset]
     );
     const isAdmin = req.user.role === 'admin';
-    const decorated = await decorateConversations(rows, null, isAdmin);
+    const decorated = await decorateConversations(rows, null, isAdmin, true);
     res.json({ conversations: decorated });
   })
 );
@@ -496,9 +529,11 @@ router.patch(
     // null = unassign
     const opId = operator_id || null;
     const { rows } = await pool.query(
-      `UPDATE conversations SET assigned_operator_id = $1
-       WHERE id = $2 AND is_support = true
-       RETURNING *`,
+      `UPDATE conversations
+          SET assigned_operator_id = $1,
+              ticket_status = CASE WHEN ticket_status IN ('new','open') THEN 'in_progress' ELSE ticket_status END
+        WHERE id = $2 AND is_support = true
+        RETURNING *`,
       [opId, req.params.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Тикет не найден' });
@@ -520,10 +555,12 @@ router.patch(
       return res.status(400).json({ error: 'Недопустимый приоритет' });
     }
     const { rows } = await pool.query(
-      `UPDATE conversations SET ticket_priority = $1
-       WHERE id = $2 AND is_support = true
-       RETURNING *`,
-      [priority, req.params.id]
+      `UPDATE conversations
+          SET ticket_priority = $1,
+              due_at = created_at + ($2::int * interval '1 hour')
+        WHERE id = $3 AND is_support = true
+        RETURNING *`,
+      [priority, { low: 72, normal: 24, high: 8, urgent: 2 }[priority], req.params.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Тикет не найден' });
     res.json({ conversation: rows[0] });
@@ -562,11 +599,26 @@ router.patch(
   ticketOwnerOnly,
   asyncHandler(async (req, res) => {
     const status = (req.body || {}).ticket_status;
-    if (!['open', 'answered', 'closed'].includes(status)) {
+    if (!TICKET_STATUSES.includes(status)) {
       return res.status(400).json({ error: 'Недопустимый статус' });
     }
     const { rows } = await pool.query(
-      `UPDATE conversations SET ticket_status = $1 WHERE id = $2 AND is_support = true RETURNING *`,
+      `UPDATE conversations SET
+         ticket_status = $1,
+         resolved_at = CASE
+           WHEN $1 = 'resolved' THEN COALESCE(resolved_at, now())
+           WHEN $1 = 'closed' THEN COALESCE(resolved_at, now())
+           WHEN $1 NOT IN ('resolved','closed') THEN NULL
+           ELSE resolved_at END,
+         closed_at = CASE
+           WHEN $1 = 'closed' THEN COALESCE(closed_at, now())
+           WHEN $1 NOT IN ('resolved','closed') THEN NULL
+           ELSE closed_at END,
+         reopened_count = CASE
+           WHEN ticket_status IN ('resolved','closed') AND $1 NOT IN ('resolved','closed')
+             THEN reopened_count + 1
+           ELSE reopened_count END
+       WHERE id = $2 AND is_support = true RETURNING *`,
       [status, req.params.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Тикет не найден' });
@@ -581,11 +633,11 @@ router.get(
   '/:id',
   auth,
   asyncHandler(async (req, res) => {
-    const { conv, allowed, isAdmin } = await canAccess(req.params.id, req.user);
+    const { conv, allowed, isAdmin, isStaff } = await canAccess(req.params.id, req.user);
     if (!conv) return res.status(404).json({ error: 'Чат не найден' });
     if (!allowed) return res.status(403).json({ error: 'Нет доступа к чату' });
 
-    const decorated = await decorateConversation(conv, req.user.id, isAdmin);
+    const decorated = await decorateConversation(conv, req.user.id, isAdmin, isStaff);
 
     // Full listing data for the chat header (photo, price, link, category)
     if (decorated.listing_id) {
@@ -629,7 +681,7 @@ router.get(
   '/:id/messages',
   auth,
   asyncHandler(async (req, res) => {
-    const { conv, allowed } = await canAccess(req.params.id, req.user);
+    const { conv, allowed, isStaff } = await canAccess(req.params.id, req.user);
     if (!conv) return res.status(404).json({ error: 'Чат не найден' });
     if (!allowed) return res.status(403).json({ error: 'Нет доступа к чату' });
 
@@ -637,17 +689,20 @@ router.get(
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 1000);
 
     // Fetch the most recent `limit` messages, then re-sort ascending for the client.
+    // Internal staff notes are only returned to staff.
     const { rows } = await pool.query(
-      `SELECT m.*, p.name AS sender_name, p.business_name AS sender_business_name
+      `SELECT m.*, p.name AS sender_name, p.business_name AS sender_business_name,
+              p.avatar AS sender_avatar
        FROM (
          SELECT * FROM messages
          WHERE conversation_id = $1
+           AND (is_internal = false OR $3 = true)
          ORDER BY created_at DESC
          LIMIT $2
        ) m
        LEFT JOIN profiles p ON p.id = m.sender_id
        ORDER BY m.created_at ASC`,
-      [req.params.id, limit]
+      [req.params.id, limit, isStaff]
     );
 
     const attMap = await attachmentsForMessages(rows.map((m) => m.id));
@@ -702,7 +757,8 @@ router.post(
     // Attach file if present
     let attachment = null;
     if (file) {
-      const url = `/uploads/${file.filename}`;
+      // Вложения переписки приватны: храним вне публичного /uploads.
+      const { storedPath } = storePrivateFile(file.path, file.originalname);
       // Длительность приходит только для голосовых (её знает фронт после
       // записи через MediaRecorder). У картинок и документов — null.
       const durRaw = (req.body || {}).duration_seconds;
@@ -712,9 +768,9 @@ router.post(
       const att = await pool.query(
         `INSERT INTO attachments (message_id, file_path, file_name, mime_type, size, duration_seconds)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-        [message.id, url, file.originalname, file.mimetype, file.size, duration]
+        [message.id, storedPath, file.originalname, file.mimetype, file.size, duration]
       );
-      attachment = att.rows[0];
+      attachment = { ...att.rows[0], file_path: privateAttachmentUrl(att.rows[0]) };
     }
 
     // --- Real-time: broadcast via WebSocket ---
@@ -722,6 +778,7 @@ router.post(
       ...message,
       sender_name: req.user.name || '',
       sender_business_name: req.user.business_name || '',
+      sender_avatar: req.user.avatar || null,
       attachments: attachment ? [attachment] : [],
     };
     // Room keys must be the raw uuid string: Number(uuid) is NaN, which put
@@ -734,14 +791,22 @@ router.post(
 
     // --- Notifications ---
     if (conv.is_support) {
-      // Auto-assign ticket to operator if unassigned and operator replies
-      if (isStaff && !conv.assigned_operator_id) {
+      if (isStaff) {
+        // Staff reply: record SLA timestamps and hand the ticket back to the
+        // user. Internal notes never reach this endpoint (they are created via
+        // /api/support/tickets/:id/notes), so this is always a public reply.
         await pool.query(
-          `UPDATE conversations SET assigned_operator_id = $1, ticket_status = 'answered' WHERE id = $2`,
+          `UPDATE conversations SET
+             assigned_operator_id = COALESCE(assigned_operator_id, $1),
+             first_response_at = COALESCE(first_response_at, now()),
+             last_staff_reply_at = now(),
+             ticket_status = CASE
+               WHEN ticket_status = 'waiting_admin' THEN 'waiting_admin'
+               ELSE 'waiting_user'
+             END
+           WHERE id = $2`,
           [req.user.id, req.params.id]
         );
-      }
-      if (isStaff) {
         // Staff replied to a ticket → notify the user
         if (conv.buyer_id) {
           await createNotification({
@@ -758,27 +823,26 @@ router.post(
             message: msgPayload,
           });
         }
-        // Mark ticket as answered
-        if (conv.ticket_status === 'open') {
-          await pool.query(
-            `UPDATE conversations SET ticket_status = 'answered' WHERE id = $1`,
-            [conv.id]
-          );
-        }
       } else {
         // User replied → notify staff (admins + operators)
         await sendStaffNotifications({
           type: 'support',
           title: `Новое сообщение: ${conv.subject || 'обращение'}`,
           message: body || (attachment ? 'Изображение' : ''),
-          link: `/messages/${conv.id}`,
+          link: '/admin/support',
         });
-        if (conv.ticket_status === 'closed') {
-          await pool.query(
-            `UPDATE conversations SET ticket_status = 'open' WHERE id = $1`,
-            [conv.id]
-          );
-        }
+        await pool.query(
+          `UPDATE conversations SET
+             ticket_status = CASE
+               WHEN ticket_status IN ('closed','resolved','waiting_user','answered') THEN 'in_progress'
+               ELSE ticket_status END,
+             resolved_at = NULL,
+             closed_at = NULL,
+             reopened_count = reopened_count +
+               CASE WHEN ticket_status IN ('closed','resolved') THEN 1 ELSE 0 END
+           WHERE id = $1`,
+          [conv.id]
+        );
       }
     } else {
       // Personal / order conversation: notify the other participant
@@ -825,9 +889,149 @@ router.post(
       }
     }
 
+    // AI-помощник магазина: отвечаем в фоне, чтобы не задерживать отправку
+    // сообщения покупателю. Внутри свои лимиты и проверка подписки.
+    void maybeReplyWithBot(req.params.id, message);
+
     res.status(201).json({
       message: { ...message, attachments: attachment ? [attachment] : [] },
     });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// PATCH /api/conversations/:id/messages/:messageId — edit own message text
+// ---------------------------------------------------------------------------
+router.patch(
+  '/:id/messages/:messageId',
+  auth,
+  asyncHandler(async (req, res) => {
+    const { conv, allowed } = await canAccess(req.params.id, req.user);
+    if (!conv) return res.status(404).json({ error: 'Чат не найден' });
+    if (!allowed) return res.status(403).json({ error: 'Нет доступа к чату' });
+
+    const body = String((req.body || {}).body ?? '').trim();
+    if (!body) return res.status(400).json({ error: 'Текст сообщения пуст' });
+    if (body.length > 5000) return res.status(400).json({ error: 'Сообщение слишком длинное' });
+
+    const { rows } = await pool.query(
+      `SELECT id, sender_id FROM messages WHERE id = $1 AND conversation_id = $2`,
+      [req.params.messageId, req.params.id]
+    );
+    const msg = rows[0];
+    if (!msg) return res.status(404).json({ error: 'Сообщение не найдено' });
+    if (msg.sender_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Можно редактировать только свои сообщения' });
+    }
+
+    const upd = await pool.query(
+      `UPDATE messages SET body = $2 WHERE id = $1 RETURNING *`,
+      [msg.id, body]
+    );
+    broadcastToRoom('conversation', String(req.params.id), {
+      type: 'message_updated',
+      conversationId: String(req.params.id),
+      message: upd.rows[0],
+    });
+    res.json({ message: upd.rows[0] });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// DELETE /api/conversations/:id/messages/:messageId — delete own message
+// ---------------------------------------------------------------------------
+router.delete(
+  '/:id/messages/:messageId',
+  auth,
+  asyncHandler(async (req, res) => {
+    const { conv, allowed } = await canAccess(req.params.id, req.user);
+    if (!conv) return res.status(404).json({ error: 'Чат не найден' });
+    if (!allowed) return res.status(403).json({ error: 'Нет доступа к чату' });
+
+    const { rows } = await pool.query(
+      `SELECT id, sender_id FROM messages WHERE id = $1 AND conversation_id = $2`,
+      [req.params.messageId, req.params.id]
+    );
+    const msg = rows[0];
+    if (!msg) return res.status(404).json({ error: 'Сообщение не найдено' });
+    if (msg.sender_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Можно удалять только свои сообщения' });
+    }
+
+    const { rows: atts } = await pool.query(
+      `SELECT file_path FROM attachments WHERE message_id = $1`,
+      [msg.id]
+    );
+    await pool.query('DELETE FROM messages WHERE id = $1', [msg.id]);
+    // Файлы вложений больше не нужны: удаляем их с диска (best effort).
+    for (const a of atts) {
+      const filePath = String(a.file_path || '');
+      if (filePath.startsWith('/api/upload/private/')) {
+        const abs = privateFilePath(filePath.slice('/api/upload/private/'.length));
+        if (abs) {
+          try {
+            fs.unlinkSync(abs);
+          } catch { /* файла уже нет */ }
+        }
+        continue;
+      }
+      if (!filePath.startsWith('/uploads/')) continue;
+      try {
+        fs.unlinkSync(path.join(uploadDir, path.basename(filePath)));
+      } catch { /* файла уже нет */ }
+    }
+
+    broadcastToRoom('conversation', String(req.params.id), {
+      type: 'message_deleted',
+      conversationId: String(req.params.id),
+      messageId: msg.id,
+    });
+    res.json({ ok: true });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// GET /api/conversations/attachments/:id — приватное вложение по сессии
+// ---------------------------------------------------------------------------
+router.get(
+  '/attachments/:id',
+  auth,
+  asyncHandler(async (req, res) => {
+    if (!isUuid(String(req.params.id))) {
+      return res.status(404).json({ error: 'Файл не найден' });
+    }
+    const { rows } = await pool.query(
+      `SELECT a.id, a.file_path, a.file_name, a.mime_type, m.conversation_id
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+        WHERE a.id = $1`,
+      [req.params.id]
+    );
+    const att = rows[0];
+    if (!att) return res.status(404).json({ error: 'Файл не найден' });
+
+    const { conv, allowed } = await canAccess(att.conversation_id, req.user);
+    if (!conv || !allowed) return res.status(403).json({ error: 'Нет доступа к файлу' });
+
+    const stored = String(att.file_path || '');
+    if (!stored.startsWith('/api/upload/private/')) {
+      // Старые публичные вложения отдаём ссылкой.
+      return res.json({ url: stored });
+    }
+    const abs = privateFilePath(stored.slice('/api/upload/private/'.length));
+    if (!abs || !fs.existsSync(abs)) return res.status(404).json({ error: 'Файл не найден' });
+
+    const ext = path.extname(att.file_name || abs).toLowerCase().slice(1);
+    const mime = ATTACHMENT_MIME[ext] || 'application/octet-stream';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Content-Type', mime);
+    res.setHeader(
+      'Content-Disposition',
+      `${/^(image|audio|video)\//.test(mime) || mime === 'application/pdf' ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(att.file_name || 'file')}`
+    );
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    fs.createReadStream(abs).pipe(res);
   })
 );
 
@@ -846,6 +1050,7 @@ router.patch(
       `UPDATE messages SET read_at = now()
        WHERE conversation_id = $1 AND sender_id != $2
          AND (sender_type != 'admin' OR $3 = true)
+         AND (is_internal = false OR $3 = true)
          AND read_at IS NULL`,
       [req.params.id, req.user.id, isStaff]
     );

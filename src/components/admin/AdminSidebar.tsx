@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Users, FileText, FolderTree, Settings, TrendingUp,
   Eye, Shield, ShieldCheck, Store, Bot, Map, LifeBuoy, Wallet, CreditCard,
   AlertTriangle, Star, ChevronRight, X, Menu as MenuIcon,
-  ArrowUpRight, Zap, Tag, Send, Puzzle, MessagesSquare, UsersRound, Globe,
+  ArrowUpRight, Zap, Tag, Send, Puzzle, UsersRound, Globe, Activity, Clock,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -14,9 +14,9 @@ import { getCachedRelease } from '@/lib/updates';
 export type AdminSection =
   | 'dashboard'
   | 'ads' | 'categories' | 'classification' | 'companies' | 'companies-mod' | 'verification' | 'complaints' | 'reviews' | 'stories'
-  | 'users' | 'telegram' | 'max' | 'forum' | 'team'
+  | 'users' | 'telegram' | 'max' | 'team'
   | 'support' | 'paid-services' | 'domains' | 'promos' | 'payments' | 'parser' | 'regions' | 'quick-replies'
-  | 'broadcasts' | 'settings' | 'stats' | 'home-builder' | 'templates' | 'modules' | 'store';
+  | 'broadcasts' | 'settings' | 'stats' | 'health' | 'cron' | 'seo-landings' | 'home-builder' | 'templates' | 'modules' | 'store';
 
 interface SidebarItem {
   key: AdminSection;
@@ -67,6 +67,7 @@ const MENU: SidebarEntry[] = [
       { key: 'complaints', label: 'Жалобы', icon: AlertTriangle },
       { key: 'reviews', label: 'Отзывы', icon: Star },
       { key: 'stories', label: 'Шопсы', icon: Eye },
+      { key: 'seo-landings', label: 'SEO-страницы', icon: Globe },
     ],
   },
   {
@@ -74,7 +75,6 @@ const MENU: SidebarEntry[] = [
     icon: Users,
     items: [
       { key: 'users', label: 'Управление', icon: Users },
-      { key: 'forum', label: 'Форум', icon: MessagesSquare },
       { key: 'team', label: 'Команда и роли', icon: UsersRound },
       { key: 'telegram', label: 'Telegram', icon: Bot },
       { key: 'max', label: 'MAX', icon: Bot },
@@ -100,6 +100,8 @@ const MENU: SidebarEntry[] = [
       { key: 'store', label: 'Магазин', icon: Store },
       { key: 'home-builder', label: 'Конструктор', icon: LayoutDashboard },
       { key: 'stats', label: 'Статистика', icon: TrendingUp },
+      { key: 'health', label: 'Состояние системы', icon: Activity },
+      { key: 'cron', label: 'Планировщик', icon: Clock },
       { key: 'support', label: 'Поддержка', icon: LifeBuoy },
       { key: 'parser', label: 'Парсер', icon: Bot },
       { key: 'regions', label: 'Регионы', icon: Map },
@@ -403,10 +405,10 @@ export function AdminTopbar({
     complaints: 'Жалобы',
     reviews: 'Отзывы',
     stories: 'Шопсы',
+    'seo-landings': 'SEO-страницы',
     users: 'Пользователи',
     telegram: 'Telegram',
     max: 'MAX',
-    forum: 'Форум',
     team: 'Команда и роли',
     payments: 'Платежные системы',
     'paid-services': 'Платные услуги',
@@ -417,6 +419,8 @@ export function AdminTopbar({
     store: 'Магазин',
     'home-builder': 'Конструктор главной',
     stats: 'Статистика',
+    health: 'Состояние системы',
+    cron: 'Планировщик',
     support: 'Поддержка',
     parser: 'Парсер',
     regions: 'Регионы',

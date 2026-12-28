@@ -249,7 +249,7 @@ export async function sendStaffNotifications({ type = 'message', title = '', mes
   if (!settings.admin_site) return [];
 
   const { rows: staff } = await pool.query(
-    `SELECT id FROM profiles WHERE role IN ('admin', 'operator')`
+    `SELECT id FROM profiles WHERE role IN ('admin', 'operator', 'senior_operator')`
   );
 
   const created = [];

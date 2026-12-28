@@ -38,6 +38,19 @@ export function formatPrice(price: number | string | null | undefined, currency:
   return `${formatted} ${symbols[currency] ?? currency}`;
 }
 
+/** Компактные счётчики для ленты: 1200 → 1,2 тыс., 3400000 → 3,4 млн. */
+export function formatCount(n: number | undefined | null): string {
+  const value = Number(n ?? 0);
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value < 1000) return String(value);
+  if (value < 1_000_000) {
+    const k = value / 1000;
+    return `${k < 10 ? k.toFixed(1).replace('.', ',') : Math.round(k)} тыс.`;
+  }
+  const m = value / 1_000_000;
+  return `${m < 10 ? m.toFixed(1).replace('.', ',') : Math.round(m)} млн`;
+}
+
 export function formatDate(date: string): string {
   const d = new Date(date);
   const now = new Date();
@@ -72,6 +85,23 @@ export function formatDateTime(date: string): string {
 
 export function timeAgo(date: string): string {
   return formatDate(date);
+}
+
+/**
+ * Компактное время для пузыря чата: сегодня — «14:05», вчера — «вчера 14:05»,
+ * раньше — «22.12 14:05». Полная дата в каждом сообщении засоряет переписку.
+ */
+export function formatChatTime(date: string): string {
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return time;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return `вчера ${time}`;
+  const day = d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+  return `${day} ${time}`;
 }
 
 export function getStatusLabel(status: string): string {
