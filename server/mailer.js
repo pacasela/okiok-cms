@@ -273,11 +273,37 @@ export async function sendTestEmail(to) {
   return sendMail({ to, subject: 'Тест — OkiOk', html: renderTestHtml() });
 }
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
+// Письмо администратору о событии на сайте (дублирует in-app уведомление).
+export async function sendAdminNotificationEmail(to, { title = '', message = '', link = '' } = {}) {
+  const subject = title || 'Уведомление OkiOk';
+  const body = escapeHtml(message).replace(/\n/g, '<br>');
+  let url = String(link || '').trim();
+  if (url.startsWith('/')) url = `${getFrontendOrigin()}${url}`;
+  const safeUrl = /^https?:\/\//i.test(url) ? escapeHtml(url) : '';
+  const content = `
+    <h1>${escapeHtml(subject)}</h1>
+    <p>${body}</p>
+    ${safeUrl ? `<div class="btn-wrap"><a class="btn" href="${safeUrl}">Открыть в OkiOk</a></div>` : ''}
+    <p class="note">Письмо отправлено администраторам OkiOk. Отключить рассылку можно в админ-панели: Настройки → Каналы уведомлений администратора.</p>`;
+  return sendMail({ to, subject: `${subject} — OkiOk`, html: renderEmailLayout(content) });
+}
+
 export default {
   sendVerificationEmail,
   sendVerificationCode,
   sendPasswordResetEmail,
   sendTestEmail,
+  sendAdminNotificationEmail,
   isSmtpConfigured,
   isMailEnabled,
   invalidateMailCache,

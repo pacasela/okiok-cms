@@ -663,7 +663,6 @@ export interface NotificationSettings {
 
 export interface AdminNotificationSettings {
   admin_email: boolean;
-  admin_telegram: boolean;
   admin_site: boolean;
 }
 

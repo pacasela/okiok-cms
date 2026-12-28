@@ -2,6 +2,7 @@ import pool from './db.js';
 import { Expo } from 'expo-server-sdk';
 import { sendToUser } from './ws.js';
 import { sendRuStorePush, deleteRuStoreToken } from './rustorePush.js';
+import { isMailEnabled, isSmtpConfigured, sendAdminNotificationEmail } from './mailer.js';
 
 const expo = new Expo();
 
@@ -221,23 +222,47 @@ export async function createNotification({ userId, type = 'message', title = '',
  */
 export async function sendAdminNotifications({ type = 'message', title = '', message = '', link = '' }) {
   const settings = await getGlobalNotificationSettings();
-
-  if (!settings.admin_site) return [];
+  if (!settings.admin_site && !settings.admin_email) return [];
 
   const { rows: admins } = await pool.query(
-    `SELECT id FROM profiles WHERE role = 'admin'`
+    `SELECT id, email FROM profiles WHERE role = 'admin' AND COALESCE(is_blocked, false) = false`
   );
 
   const created = [];
-  for (const admin of admins) {
-    const n = await createNotification({
-      userId: admin.id,
-      type,
-      title,
-      message,
-      link,
-    });
-    if (n) created.push(n);
+  if (settings.admin_site) {
+    for (const admin of admins) {
+      const n = await createNotification({
+        userId: admin.id,
+        type,
+        title,
+        message,
+        link,
+      });
+      if (n) created.push(n);
+    }
+  }
+
+  // Email-канал администраторов: учитывает тумблер admin_email и настройки
+  // SMTP. Отправка не блокирует основной запрос; ошибки писем не ломают
+  // in-app уведомления.
+  if (settings.admin_email && admins.length) {
+    const emails = [...new Set(
+      admins
+        .map((a) => String(a.email || '').trim().toLowerCase())
+        .filter((e) => e && e.includes('@'))
+    )];
+    if (emails.length) {
+      void (async () => {
+        try {
+          if (!(await isMailEnabled()) || !(await isSmtpConfigured())) return;
+          await Promise.allSettled(
+            emails.map((email) => sendAdminNotificationEmail(email, { title, message, link }))
+          );
+        } catch (err) {
+          console.error('[notify] admin email error:', err.message);
+        }
+      })();
+    }
   }
   return created;
 }

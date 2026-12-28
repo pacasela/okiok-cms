@@ -560,7 +560,7 @@ if (fs.existsSync(distPath)) {
       // immutable на год закрепил бы старую версию после обновления шрифта.
       // Кэшируем на месяц — быстро и без «вечной» stale-версии.
       res.setHeader('Cache-Control', 'public, max-age=2592000');
-    } else if (p === '/index.html' || p === '/' || p === '/sw.js' || p === '/workbox-') {
+    } else if (p === '/index.html' || p === '/' || p === '/sw.js' || p === '/offline.html' || p === '/workbox-') {
       // index.html и service worker — всегда проверять свежесть
       res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     }

@@ -60,7 +60,7 @@ export default defineConfig({
       // Push-обработчик подключается importScripts, отдельный push-sw.js удалён.
       filename: 'sw.js',
       workbox: {
-        importScripts: ['/push-handler.js'],
+        importScripts: ['/push-handler.js', '/pwa-fetch.js'],
         // Приложение использует hash-роутер (#/path), поэтому навигационные
         // запросы НЕ уходят на сервер. КРИТИЧНО: index.html НЕ должен попадать
         // в precache Service Worker. Иначе SW всегда отдаёт закэшированный
@@ -72,7 +72,9 @@ export default defineConfig({
         // начертаниях и подмножествах, а пользователю реально нужны 2-4 файла.
         // Их кэширует runtimeCaching (CacheFirst) ниже — попадают в кэш только
         // те, что реально запросил браузер.
-        globPatterns: ['**/*.{js,css,ico,png,svg,webmanifest}'],
+        // offline.html — единственный HTML в precache: показывается только как
+        // запасной экран при недоступности сети (см. public/pwa-fetch.js).
+        globPatterns: ['**/*.{js,css,ico,png,svg,webmanifest}', 'offline.html'],
         // Не перехватывать серверные/API-запросы (обязательно для стабильной работы)
         navigateFallbackDenylist: [
           /^\/api\//,
@@ -86,16 +88,9 @@ export default defineConfig({
         // порождал «non-precached-url :: [{"url":"index.html"}]». Навигацию и так
         // обрабатывает сам hash-роутер на клиенте (index.html не в precache).
         navigateFallback: undefined,
-        // index.html и корень всегда брать из сети, не кэшировать в SW.
+        // Навигацию (index.html и корень) обрабатывает pwa-fetch.js: всегда
+        // сеть, а при ошибке — precached offline.html. Здесь только шрифты.
         runtimeCaching: [
-          {
-            urlPattern: /index\.html$/,
-            handler: 'NetworkOnly',
-          },
-          {
-            urlPattern: /^\/$/,
-            handler: 'NetworkOnly',
-          },
           // Локальные шрифты из public/fonts/. Имена стабильные (без
           // content-hash), поэтому кэшируем на год, но с ограничением по
           // числу записей — при смене начертаний старые вытесняются.

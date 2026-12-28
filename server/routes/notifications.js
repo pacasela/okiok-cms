@@ -274,12 +274,16 @@ router.put(
       return res.status(403).json({ error: 'Доступ только для администратора' });
     }
     const { admin_email, admin_site } = req.body || {};
-    const email = typeof admin_email === 'boolean' ? admin_email : true;
-    const site = typeof admin_site === 'boolean' ? admin_site : true;
+    const email = typeof admin_email === 'boolean' ? admin_email : null;
+    const site = typeof admin_site === 'boolean' ? admin_site : null;
 
+    // Не переданный канал не сбрасываем: раньше переключение одного тумблера
+    // возвращало второй к значению по умолчанию.
     const { rows } = await pool.query(
       `UPDATE global_notification_settings SET
-         admin_email = $1, admin_site = $2, updated_at = now()
+         admin_email = COALESCE($1, admin_email),
+         admin_site = COALESCE($2, admin_site),
+         updated_at = now()
        WHERE id = 1 RETURNING admin_email, admin_site`,
       [email, site]
     );

@@ -1971,7 +1971,7 @@ function AdminSupport() {
 
 // =================== Admin notification channels ===================
 function AdminNotificationSettingsPanel() {
-  const [settings, setSettings] = useState<AdminNotificationSettings>({ admin_email: true, admin_telegram: false, admin_site: true });
+  const [settings, setSettings] = useState<AdminNotificationSettings>({ admin_email: true, admin_site: true });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1997,9 +1997,8 @@ function AdminNotificationSettingsPanel() {
   }
 
   const items = [
-    { key: 'admin_site' as const, label: 'На сайте', desc: 'Бейдж для администраторов', icon: Bell },
-    { key: 'admin_email' as const, label: 'Email', desc: 'Письма администраторам (позже)', icon: MailIcon },
-    { key: 'admin_telegram' as const, label: 'Telegram', desc: 'Уведомления в Telegram-бот (позже)', icon: Bot },
+    { key: 'admin_site' as const, label: 'На сайте', desc: 'Бейдж и уведомления в панели администратора', icon: Bell },
+    { key: 'admin_email' as const, label: 'Email', desc: 'Письма администраторам на почту (при настроенном SMTP)', icon: MailIcon },
   ];
 
   if (loading) return <div className="h-24 animate-pulse rounded-xl bg-ink-800/60" />;

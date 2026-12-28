@@ -3445,14 +3445,15 @@ function CompanyAnalyticsPanel({ companyId, isOwner, onGo }: {
   );
 }
 
-type MemberFlagKey = 'can_manage_products' | 'can_manage_listings' | 'can_manage_orders' | 'can_manage_stories' | 'can_respond_reviews';
+type MemberFlagKey = 'can_manage_products' | 'can_manage_listings' | 'can_manage_stories' | 'can_respond_reviews';
 
-const MEMBER_PERMS: { key: MemberFlagKey; label: string; soon?: boolean }[] = [
+// Флаг can_manage_orders хранится в БД для совместимости, но раздела заказов
+// магазина в продукте нет — в интерфейсе его не показываем.
+const MEMBER_PERMS: { key: MemberFlagKey; label: string }[] = [
   { key: 'can_manage_listings', label: 'Товары и объявления' },
   { key: 'can_manage_products', label: 'Категории витрины' },
   { key: 'can_manage_stories', label: 'Шопсы и посты' },
   { key: 'can_respond_reviews', label: 'Ответы на отзывы' },
-  { key: 'can_manage_orders', label: 'Заказы (скоро)', soon: true },
 ];
 
 function CompanyMembersPanel({ companyId, onChanged }: {
@@ -3666,9 +3667,8 @@ function CompanyMembersPanel({ companyId, onChanged }: {
                   {m.role === 'moderator' && (
                     <div className="ok-cw-perms">
                       {MEMBER_PERMS.map((p) => (
-                        <label key={p.key} className={cn('ok-cw-perm', p.soon && 'disabled')}
-                          title={p.soon ? 'Раздел заказов появится позже' : undefined}>
-                          <input type="checkbox" checked={!!m[p.key]} disabled={!!p.soon || busyKey === `perm:${m.id}:${p.key}`}
+                        <label key={p.key} className="ok-cw-perm">
+                          <input type="checkbox" checked={!!m[p.key]} disabled={busyKey === `perm:${m.id}:${p.key}`}
                             onChange={(e) => void togglePerm(m, p.key, e.target.checked)} />
                           {p.label}
                         </label>
