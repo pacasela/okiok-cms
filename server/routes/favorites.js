@@ -12,17 +12,40 @@ router.get(
   '/',
   optionalAuth,
   asyncHandler(async (req, res) => {
-    if (!req.user) return res.json({ favorites: [] });
-    const { rows } = await pool.query(
-      `SELECT f.id AS favorite_id, f.created_at AS favorited_at, l.*
-       FROM favorites f
-       JOIN listings l ON l.id = f.listing_id
-       WHERE f.user_id = $1
-       ORDER BY f.created_at DESC
-       LIMIT 200`,
-      [req.user.id]
-    );
-    res.json({ favorites: rows });
+    if (!req.user) return res.json({ favorites: [], total: 0, has_more: false });
+    // Пагинация: раньше список молча обрезался на 200 записях. Теперь клиенты
+    // могут догрузить все страницы, а старые вызовы без параметров получают
+    // прежний первый лимит.
+    const limitRaw = Number.parseInt(req.query.limit, 10);
+    const offsetRaw = Number.parseInt(req.query.offset, 10);
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 500) : 200;
+    const offset = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0;
+    const [{ rows }, countResult] = await Promise.all([
+      pool.query(
+        `SELECT f.id AS favorite_id, f.created_at AS favorited_at, l.*
+         FROM favorites f
+         JOIN listings l ON l.id = f.listing_id
+         WHERE f.user_id = $1
+         ORDER BY f.created_at DESC, f.id DESC
+         LIMIT $2 OFFSET $3`,
+        [req.user.id, limit + 1, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM favorites f
+         JOIN listings l ON l.id = f.listing_id
+         WHERE f.user_id = $1`,
+        [req.user.id]
+      ),
+    ]);
+    const hasMore = rows.length > limit;
+    res.json({
+      favorites: hasMore ? rows.slice(0, limit) : rows,
+      total: countResult.rows[0]?.total ?? 0,
+      limit,
+      offset,
+      has_more: hasMore,
+    });
   })
 );
 

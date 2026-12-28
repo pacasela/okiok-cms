@@ -13,8 +13,13 @@ if ('serviceWorker' in navigator) {
           sw.addEventListener('statechange', function () {
             if (sw.state === 'activated' && navigator.serviceWorker.controller) {
               try {
-                if (sessionStorage.getItem(RELOAD_KEY) === '1') return;
-                sessionStorage.setItem(RELOAD_KEY, '1');
+                var last = Number(sessionStorage.getItem(RELOAD_KEY) || '0');
+                // Защита от цикла: не перезагружаем чаще раза в 10 секунд.
+                // При этом следующее обновление в долгоживущей вкладке
+                // снова сможет перезагрузить страницу (раньше флаг '1'
+                // оставался навсегда и блокировал все последующие обновления).
+                if (Date.now() - last < 10000) return;
+                sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
               } catch (e) {}
               window.location.reload();
             }

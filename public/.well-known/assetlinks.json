@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "ru.okiok.mobile",
+      "sha256_cert_fingerprints": [
+        "04:11:D3:68:C0:EB:ED:6A:28:6B:3C:56:2C:3B:BC:7E:C4:13:FB:00:A6:F2:CC:19:F6:B2:0E:A0:D7:4E:80:20"
+      ]
+    }
+  }
+]

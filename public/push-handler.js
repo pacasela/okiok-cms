@@ -68,16 +68,32 @@
 
   self.addEventListener('notificationclick', function (event) {
     event.notification.close();
-    var url = (event.notification.data && event.notification.data.link) || '/';
+    var raw = (event.notification.data && event.notification.data.link) || '/';
+    // Внутренние ссылки только (данные уведомления не доверенные).
+    var url = /^\/(?!\/)/.test(raw) ? raw : '/';
     event.waitUntil(
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clients) {
+        var target = new URL(url, self.location.origin);
         for (var i = 0; i < clients.length; i += 1) {
-          if ('focus' in clients[i]) {
-            clients[i].navigate(url);
-            return clients[i].focus();
+          // Если нужный раздел уже открыт — просто фокусируем его.
+          try {
+            if (new URL(clients[i].url).pathname === target.pathname && 'focus' in clients[i]) {
+              return clients[i].focus();
+            }
+          } catch (e) {}
+        }
+        // Не перехватываем чужие формы и не теряем несохранённые данные:
+        // открываем раздел в новой вкладке/окне приложения. Если браузер
+        // не умеет openWindow — навигация в активной вкладке с ожиданием.
+        if (self.clients.openWindow) return self.clients.openWindow(url);
+        for (var j = 0; j < clients.length; j += 1) {
+          if ('navigate' in clients[j]) {
+            return clients[j].navigate(url).then(function () {
+              return clients[j].focus();
+            });
           }
         }
-        return self.clients.openWindow(url);
+        return undefined;
       })
     );
   });

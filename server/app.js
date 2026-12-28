@@ -567,6 +567,15 @@ if (fs.existsSync(distPath)) {
     next();
   });
 
+  // Android App Links: Digital Asset Links отдаётся явно, потому что
+  // express.static по умолчанию игнорирует каталоги-точки (.well-known).
+  app.get('/.well-known/assetlinks.json', (req, res, next) => {
+    const file = path.join(distPath, '.well-known', 'assetlinks.json');
+    if (!fs.existsSync(file)) return next();
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.type('application/json').sendFile(file);
+  });
+
   // Никогда не раздавать служебные/чувствительные файлы из dist, даже если они случайно попали в сборку.
   app.use((req, res, next) => {
     if (/^\/(?:\.env(?:\..*)?|.*\.(?:sql|dump|bak|pem|key|log|sh))$/i.test(req.path)) {

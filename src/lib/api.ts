@@ -614,16 +614,31 @@ export async function incrementStoryViews(storyId: string): Promise<void> {
 // ===================== Favorites =====================
 
 export async function fetchFavorites(signal?: AbortSignal): Promise<Listing[]> {
+  const all: Listing[] = [];
+  let offset = 0;
+  const limit = 200;
   try {
-    const data = await apiRequest<{ favorites: FlatListingRow[] }>('GET', '/favorites', {
-      token: getToken() ?? undefined,
-      signal,
-      notifyOnError: false,
-      retries: 1,
-    });
-    return (data.favorites ?? []).map((f) => normalizeListing(f));
+    // Сервер отдаёт избранное страницами (максимум 200 за запрос): проходим
+    // все страницы, чтобы список не обрезался и совпадал с приложением.
+    for (let page = 0; page < 50; page += 1) {
+      const data = await apiRequest<{ favorites: FlatListingRow[]; has_more?: boolean }>(
+        'GET',
+        `/favorites?limit=${limit}&offset=${offset}`,
+        {
+          token: getToken() ?? undefined,
+          signal,
+          notifyOnError: false,
+          retries: 1,
+        },
+      );
+      const rows = data.favorites ?? [];
+      all.push(...rows.map((f) => normalizeListing(f)));
+      if (!data.has_more || rows.length === 0) break;
+      offset += rows.length;
+    }
+    return all;
   } catch {
-    return [];
+    return all;
   }
 }
 
