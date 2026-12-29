@@ -303,6 +303,18 @@ app.use((req, res, next) => {
   next();
 });
 
+// --- Публичная ссылка на Android-релиз: https://okiok.ru/okiok.apk ---
+// Файл лежит вне dist (в uploads/releases), поэтому пересборка фронтенда
+// его не удаляет. Отдаём как attachment с корректным MIME-типом.
+app.get('/okiok.apk', (req, res, next) => {
+  const apkFile = path.join(uploadDir, 'releases', 'okiok.apk');
+  if (!fs.existsSync(apkFile)) return next();
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="okiok.apk"');
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.sendFile(apkFile);
+});
+
 // --- Static: uploaded files ---
 // nosniff + жесткий Content-Disposition и CSP sandbox: даже если в /uploads
 // когда-либо попадёт HTML/SVG/скрипт, браузер не выполнит его в origin сайта.
