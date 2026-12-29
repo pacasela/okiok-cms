@@ -153,7 +153,8 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
   }, [user, loadDomain]);
 
   // Пришли по «Продвинуть» из объявления: подгружаем его, чтобы показать
-  // баннер и правильно выбрать раздел (компания → пакеты, не модалка).
+  // баннер, правильно выбрать раздел (компания → пакеты) и применять услуги
+  // сразу к этому объявлению, без выбора других.
   useEffect(() => {
     if (!promoteId) { setPromoteListing(null); setPromoteResolved(true); return; }
     let cancelled = false;
@@ -179,24 +180,31 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
   async function handleBuyIndividual(svc: PaidService) {
     if (!user) { redirectToAuthCurrent(); return; }
 
-    // Модалка выбора объявления показывается всегда — в том числе при
-    // переходе с кнопки «Продвинуть» из конкретного объявления: исходное
-    // объявление просто стоит первым и подсвечено.
+    // Переход из страницы объявления (/promote/:id): услуга применяется
+    // сразу к этому объявлению — другие объявления не предлагаем.
+    if (promoteId) {
+      if (!promoteListing) {
+        toast.error('Не удалось загрузить объявление для продвижения');
+        return;
+      }
+      if (isCompanyListing(promoteListing)) {
+        setTab('company');
+        return;
+      }
+      await doBuyIndividual(svc, promoteListing.id);
+      return;
+    }
+
+    // Обычная страница тарифов: выбираем объявление из активных.
     const all = await fetchUserListings(user.id).catch(() => []);
     const active = all.filter(
       (l) => (l.status === 'active' || l.status === 'boosted') && !isCompanyListing(l)
     );
-    const picked = promoteListing && !isCompanyListing(promoteListing)
-      ? active.find((l) => l.id === promoteListing.id) ?? null
-      : null;
-    const rest = active.filter((l) => l.id !== picked?.id);
-    const ordered = picked ? [picked, ...rest] : rest;
-
-    if (ordered.length === 0) {
+    if (active.length === 0) {
       toast.error('У вас нет активных объявлений');
       return;
     }
-    setPickListings(ordered.slice(0, 20));
+    setPickListings(active.slice(0, 20));
     setPickService(svc);
   }
 
@@ -683,8 +691,8 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
         </div>
       </div>
 
-      {/* Модалка выбора объявления: показывается всегда при покупке услуги
-          физлица, даже если пришли по «Продвинуть» из конкретного объявления */}
+      {/* Модалка выбора объявления — только для обычной страницы тарифов
+          (/pricing без promoteId). Из объявления услуга применяется сразу. */}
       <OkModal
         open={!!pickService}
         onClose={() => setPickService(null)}
@@ -696,34 +704,30 @@ export function PricingPage({ settings, categories, onSearch, promoteId }: Prici
             Стоимость: <b style={{ color: 'var(--text)' }}>{formatPrice(pickService?.price ?? 0)}</b>
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {pickListings.map((l) => {
-              const origin = !!promoteListing && promoteListing.id === l.id;
-              return (
-                <button
-                  key={l.id}
-                  type="button"
-                  disabled={buying}
-                  onClick={() => {
-                    const svc = pickService;
-                    if (svc) void doBuyIndividual(svc, l.id);
-                  }}
-                  className={cn('ok-pick-listing', origin && 'is-origin')}
-                >
-                  {l.images?.[0] ? (
-                    <img src={l.images[0]} alt="" className="ok-pick-thumb" />
-                  ) : (
-                    <span className="ok-pick-thumb placeholder">
-                      <Flame size={18} />
-                    </span>
-                  )}
-                  <span style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
-                    <span className="ok-pick-title">{l.title}</span>
-                    <span style={{ fontSize: 12, color: 'var(--primary)' }}>{formatPrice(l.price, l.currency)}</span>
+            {pickListings.map((l) => (
+              <button
+                key={l.id}
+                type="button"
+                disabled={buying}
+                onClick={() => {
+                  const svc = pickService;
+                  if (svc) void doBuyIndividual(svc, l.id);
+                }}
+                className="ok-pick-listing"
+              >
+                {l.images?.[0] ? (
+                  <img src={l.images[0]} alt="" className="ok-pick-thumb" />
+                ) : (
+                  <span className="ok-pick-thumb placeholder">
+                    <Flame size={18} />
                   </span>
-                  {origin && <span className="ok-pick-origin-tag">Исходное объявление</span>}
-                </button>
-              );
-            })}
+                )}
+                <span style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+                  <span className="ok-pick-title">{l.title}</span>
+                  <span style={{ fontSize: 12, color: 'var(--primary)' }}>{formatPrice(l.price, l.currency)}</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       </OkModal>
