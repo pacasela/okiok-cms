@@ -131,15 +131,18 @@ export function MessagesPage({ settings, categories, route, onSearch, tab: initi
       ? quick.map((q) => ({ key: `q${q.id}`, title: q.title, text: q.text }))
       : getQuickReplies({ categoryName: active.listing?.category_name, isSeller: isChatSeller });
 
-  // Назад из переписки: к объявлению, из которого пришли, иначе к списку
-  // диалогов. Просто setActive(null) уводил в «почту» в обход объявления.
+  // Назад из переписки: на реальную предыдущую страницу, а если открыли
+  // диалог внутри /messages — обратно к списку диалогов (не в объявление).
   const closeChat = useCallback(() => {
-    if (active?.listing?.slug) {
-      navigate(`/product/${active.listing.slug}`);
-      return;
-    }
     setActive(null);
-  }, [active]);
+    if (convId) {
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        navigate('/messages');
+      }
+    }
+  }, [convId]);
 
   const openConversation = useCallback(async (conv: Conversation) => {
     setActive(conv);

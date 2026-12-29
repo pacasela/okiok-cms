@@ -253,11 +253,11 @@ export function ChatPage({ settings, categories, onSearch, conversationId, isSup
     ? quick.map((q) => ({ key: `q${q.id}`, title: q.title, text: q.text }))
     : getQuickReplies({ categoryName: chatListing?.category_name, isSeller });
 
-  // Назад — к объявлению, из которого пришли в чат, а не в список сообщений.
-  // Для поддержки и чатов без объявления оставляем прежний маршрут.
+  // Назад — на реальную предыдущую страницу (история браузера/приложения),
+  // а не принудительно в объявление. Если истории нет — к списку диалогов.
   function goBack() {
-    if (!isSupport && chatListing?.slug) {
-      navigate(`/product/${chatListing.slug}`);
+    if (window.history.length > 1) {
+      window.history.back();
       return;
     }
     navigate(isSupport ? '/support' : '/messages');
