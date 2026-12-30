@@ -47,18 +47,41 @@ async function getCategoryTree() {
   return tree;
 }
 
+/** Компактный список только корневых категорий (для главной мобильного
+ *  приложения): без детей, фильтров и служебных полей — единицы килобайт
+ *  вместо ~400 КБ полного дерева. */
+function rootCategoriesOnly(tree) {
+  return tree.map((c) => ({
+    id: c.id,
+    name: c.name,
+    slug: c.slug,
+    icon: c.icon,
+    parent_id: c.parent_id,
+    listings_count: c.listings_count ?? c.count ?? 0,
+    children: [],
+  }));
+}
+
+function wantsRootCategories(req) {
+  const raw = String(req.query.root ?? req.query.roots ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
+
 // GET /api/categories — all active categories, tree-ish (parent first), sorted.
+// `?root=1` — только корневые категории (лёгкий ответ для главной).
 // Результат кэшируется: категории меняются редко, а запрос дорогой (вложенный
 // подзапрос на сортировку). Это ускоряет первый рендер.
 router.get('/', asyncHandler(async (req, res) => {
-  res.json({ categories: await getCategoryTree() });
+  const tree = await getCategoryTree();
+  res.json({ categories: wantsRootCategories(req) ? rootCategoriesOnly(tree) : tree });
 }));
 
 // GET /api/categories/tree — то же самое дерево (алиас; мобильное приложение
 // вызывает именно этот путь). Раньше он отсутствовал, и каталог в мобилке
 // падал на fallback-запрос.
 router.get('/tree', asyncHandler(async (req, res) => {
-  res.json({ categories: await getCategoryTree() });
+  const tree = await getCategoryTree();
+  res.json({ categories: wantsRootCategories(req) ? rootCategoriesOnly(tree) : tree });
 }));
 
 // GET /api/categories/:id/filters — описание фильтров категории.
