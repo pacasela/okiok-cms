@@ -47,7 +47,6 @@ const OperatorPanelPage = lazyRoute('OperatorPanelPage', () => import('@/pages/O
 const NotificationsPage = lazyRoute('NotificationsPage', () => import('@/pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
 const PaymentSuccessPage = lazyRoute('PaymentSuccessPage', () => import('@/pages/PaymentSuccessPage').then((m) => ({ default: m.PaymentSuccessPage })));
 const PaymentErrorPage = lazyRoute('PaymentErrorPage', () => import('@/pages/PaymentErrorPage').then((m) => ({ default: m.PaymentErrorPage })));
-const AutoRepliesPage = lazyRoute('AutoRepliesPage', () => import('@/pages/AutoRepliesPage').then((m) => ({ default: m.AutoRepliesPage })));
 
 function AppContent() {
   const { route } = useRouter();
@@ -312,8 +311,6 @@ function AppContent() {
     page = <PaymentSuccessPage />;
   } else if (path === '/payment-error') {
     page = <PaymentErrorPage />;
-  } else if (path === '/auto-replies') {
-    page = <AutoRepliesPage settings={settings} categories={categories} />;
   } else if (path === '/wallet') {
     page = <WalletPage settings={settings} categories={categories} onSearch={handleSearch} />;
   } else if (path === '/operator' && (isOperator || isAdmin)) {

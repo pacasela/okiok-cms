@@ -15,7 +15,6 @@ const DISALLOW = [
   '/support',
   '/wallet',
   '/notifications',
-  '/auto-replies',
   '/create',
   '/edit/',
   '/promote/',

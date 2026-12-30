@@ -42,12 +42,12 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`relative ${sizes[size]} w-full animate-scale-in rounded-2xl bg-ink-900 shadow-2xl border border-white/10 max-h-[90vh] overflow-y-auto`}
+        className={`ok-themed-modal relative ${sizes[size]} w-full animate-scale-in rounded-2xl shadow-2xl border max-h-[90vh] overflow-y-auto`}
       >
         {title && (
-          <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 sticky top-0 bg-ink-900 rounded-t-2xl z-10">
-            <h3 className="text-lg font-bold text-cream-50">{title}</h3>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-cream-100/80 hover:bg-white/10 hover:text-cream-50" aria-label="Закрыть">
+          <div className="ok-themed-modal-head flex items-center justify-between border-b px-5 py-4 sticky top-0 rounded-t-2xl z-10">
+            <h3 className="text-lg font-bold">{title}</h3>
+            <button onClick={onClose} className="ok-themed-modal-close rounded-lg p-1.5" aria-label="Закрыть">
               <X size={20} />
             </button>
           </div>

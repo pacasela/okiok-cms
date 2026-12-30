@@ -2880,28 +2880,6 @@ export async function fetchSimilarListings(slug: string, signal?: AbortSignal): 
   return get<Listing[]>(`/listings/${slug}/similar`, undefined, signal);
 }
 
-// ─── Auto-replies ─────────────────────────────────────────────────────────────
-export interface AutoReply {
-  id: string;
-  user_id: string;
-  trigger: string;
-  response: string;
-  is_active: boolean;
-  created_at: string;
-}
-export async function fetchAutoReplies(): Promise<AutoReply[]> {
-  return get<AutoReply[]>('/auto-replies', getToken() ?? undefined);
-}
-export async function createAutoReply(data: { trigger: string; response: string; is_active?: boolean }): Promise<AutoReply> {
-  return post<AutoReply>('/auto-replies', data, getToken() ?? undefined);
-}
-export async function updateAutoReply(id: string, data: Partial<{ trigger: string; response: string; is_active: boolean }>): Promise<AutoReply> {
-  return patch<AutoReply>(`/auto-replies/${id}`, data, getToken() ?? undefined);
-}
-export async function deleteAutoReply(id: string): Promise<void> {
-  return del(`/auto-replies/${id}`, getToken() ?? undefined);
-}
-
 // ─── Push ─────────────────────────────────────────────────────────────────────
 export async function subscribePush(sub: PushSubscriptionJSON): Promise<void> {
   await post('/push/subscribe', sub, getToken() ?? undefined);

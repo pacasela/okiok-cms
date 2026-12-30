@@ -8568,3 +8568,89 @@ button[type='submit'] {
   from { transform: translateY(32px); opacity: 0.6; }
   to { transform: translateY(0); opacity: 1; }
 }
+
+/* ============================ Тематические модалки ============================ */
+/* Modal.tsx использует переменные темы: в светлой теме окно светлое,
+   в тёмной — тёмное. Раньше были захардкожены тёмные классы. */
+.ok-themed-modal {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--outline);
+}
+.ok-themed-modal-head {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--outline);
+}
+.ok-themed-modal-close {
+  color: var(--muted);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.ok-themed-modal-close:hover {
+  background: var(--low);
+  color: var(--text);
+}
+
+/* Кнопка «+» → выбор типа публикации: две равные по размеру карточки. */
+.ok-create-type-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.ok-create-type-card {
+  appearance: none;
+  width: 100%;
+  height: 100%;
+  min-height: 172px;
+  margin: 0;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  border-radius: 16px;
+  border: 1px solid var(--outline);
+  background: var(--low);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+.ok-create-type-card:hover {
+  border-color: var(--primary);
+}
+.ok-create-type-card.is-selected {
+  border-color: var(--primary);
+  background: var(--primary-container);
+}
+.ok-create-type-icon {
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--primary-container);
+  color: var(--primary);
+}
+.ok-create-type-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+}
+.ok-create-type-desc {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.ok-create-type-note {
+  margin: 16px 0 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--primary);
+}

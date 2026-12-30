@@ -58,7 +58,6 @@ import supportRoutes from './routes/support.js';
 import adminRequestsRoutes from './routes/adminRequests.js';
 import seoRoutes from './routes/seo.js';
 import pushRoutes from './routes/push.js';
-import autoRepliesRoutes from './routes/autoReplies.js';
 import exportRoutes from './routes/export.js';
 import quickMessagesRoutes from './routes/quickMessages.js';
 import templatesRoutes from './routes/templates.js';
@@ -401,7 +400,6 @@ const apiMounts = [
   ['/support', supportRoutes],
   ['/admin-requests', adminRequestsRoutes],
   ['/push', pushRoutes],
-  ['/auto-replies', autoRepliesRoutes],
   ['/export', exportRoutes],
   ['/quick-messages', quickMessagesRoutes],
   ['/templates', templatesRoutes],

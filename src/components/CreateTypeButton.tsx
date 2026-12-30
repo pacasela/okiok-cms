@@ -15,13 +15,9 @@ interface CreateTypeModalProps {
 /**
  * Выбор типа публикации по кнопке «Разместить».
  *
- * Как на референсе eClassify: две карточки (обычное / видео), подсказка про
- * рост видимости и кнопка «Далее». Обычное ведёт на форму объявления,
- * видео — в шопсы (3 бесплатно в месяц, дальше платно).
- *
- * Рендерится через createPortal в document.body: иначе модалка наследует
- * позиционирование от шапки (relative) и fixed работает относительно неё —
- * окно уезжает в угол вместо центра экрана.
+ * Две равные по размеру карточки (обычное объявление / видео шопс) в
+ * оформлении текущей темы (светлая/тёмная). Обычное ведёт на форму
+ * объявления, видео — в шопсы (3 бесплатно в месяц, дальше платно).
  */
 export function CreateTypeModal({ open, onClose }: CreateTypeModalProps) {
   const [selected, setSelected] = useState<CreateType | null>(null);
@@ -36,50 +32,40 @@ export function CreateTypeModal({ open, onClose }: CreateTypeModalProps) {
 
   return createPortal(
     <Modal open={open} onClose={onClose} title="Выберите тип" size="sm">
-      <div className="grid grid-cols-2 gap-3">
+      <div className="ok-create-type-grid">
         <button
+          type="button"
           onClick={() => setSelected('regular')}
-          className={cn(
-            'flex flex-col items-center gap-2 rounded-2xl border p-4 text-center transition-colors',
-            selected === 'regular'
-              ? 'border-gold-500/60 bg-gold-500/10'
-              : 'border-white/10 hover:border-white/25'
-          )}
+          aria-pressed={selected === 'regular'}
+          className={cn('ok-create-type-card', selected === 'regular' && 'is-selected')}
         >
-          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-gold-500/15">
-            <Briefcase size={22} className="text-gold-400" />
+          <span className="ok-create-type-icon">
+            <Briefcase size={22} />
           </span>
-          <span className="text-sm font-semibold text-cream-50">Обычное объявление</span>
-          <span className="text-xs leading-snug text-cream-100/50">Подробное объявление с фотографиями</span>
+          <span className="ok-create-type-title">Обычное объявление</span>
+          <span className="ok-create-type-desc">Подробное объявление с фотографиями</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setSelected('shop')}
-          className={cn(
-            'flex flex-col items-center gap-2 rounded-2xl border p-4 text-center transition-colors',
-            selected === 'shop'
-              ? 'border-gold-500/60 bg-gold-500/10'
-              : 'border-white/10 hover:border-white/25'
-          )}
+          aria-pressed={selected === 'shop'}
+          className={cn('ok-create-type-card', selected === 'shop' && 'is-selected')}
         >
-          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-gold-500/15">
-            <Play size={22} className="text-gold-400" />
+          <span className="ok-create-type-icon">
+            <Play size={22} />
           </span>
-          <span className="text-sm font-semibold text-cream-50">Видео шопс</span>
-          <span className="text-xs leading-snug text-cream-100/50">Короткое видео с карточкой товара</span>
+          <span className="ok-create-type-title">Видео шопс</span>
+          <span className="ok-create-type-desc">Короткое видео с карточкой товара</span>
         </button>
       </div>
 
-      <p className="mt-4 text-center text-xs text-gold-400">
+      <p className="ok-create-type-note">
         Загрузка видео шопсов увеличивает видимость на 50%
       </p>
 
       <div className="mt-4 flex justify-end">
-        <button
-          onClick={handleNext}
-          disabled={!selected}
-          className="flex items-center gap-1.5 rounded-xl bg-gold-500 px-5 py-2.5 text-sm font-semibold text-ink-950 transition hover:bg-gold-400 disabled:opacity-40"
-        >
+        <button onClick={handleNext} disabled={!selected} className="btn btn-primary" style={{ minHeight: 40 }}>
           Далее <ArrowRight size={16} />
         </button>
       </div>
@@ -89,11 +75,7 @@ export function CreateTypeModal({ open, onClose }: CreateTypeModalProps) {
 }
 
 /**
- * Кнопка «Разместить» с выбором типа.
- *
- * Раньше сразу вела на /create. Теперь сначала спрашиваем, что именно
- * публикуем: обычное объявление или видео шопс — у них разные формы и
- * разная монетизация.
+ * Кнопка «Разместить» с выбором типа публикации.
  */
 export function CreateTypeButton({ className }: { className?: string }) {
   const [open, setOpen] = useState(false);

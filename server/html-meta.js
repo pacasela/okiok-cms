@@ -31,7 +31,6 @@ const NOINDEX_PREFIXES = [
   '/support',
   '/wallet',
   '/notifications',
-  '/auto-replies',
   '/create',
   '/edit/',
   '/promote/',
