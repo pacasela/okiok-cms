@@ -2726,9 +2726,22 @@ export async function fetchAdminDomainDetail(id: string): Promise<AdminDomainDet
   }
 }
 
+export interface ShopDomainApproveResult {
+  /** Результат синхронизации Let's Encrypt-сертификата для поддомена. */
+  tls?: { ok?: boolean; skipped?: boolean; error?: string };
+}
+
 /** POST /api/admin/domains/:id/approve — одобрить заявку. */
-export async function approveShopDomain(id: string): Promise<void> {
-  await post(`/admin/domains/${encodeURIComponent(id)}/approve`, {}, getToken() ?? undefined);
+export async function approveShopDomain(id: string): Promise<ShopDomainApproveResult> {
+  const data = await post<LegacyAny>(
+    `/admin/domains/${encodeURIComponent(id)}/approve`,
+    {},
+    getToken() ?? undefined
+  );
+  const tls = data && typeof data === 'object' && data.tls && typeof data.tls === 'object'
+    ? (data.tls as { ok?: boolean; skipped?: boolean; error?: string })
+    : undefined;
+  return { tls };
 }
 
 /** POST /api/admin/domains/:id/reject — отклонить с обязательной причиной. */

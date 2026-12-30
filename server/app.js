@@ -626,9 +626,14 @@ if (fs.existsSync(distPath)) {
       const meta = await resolveMeta(req.path, req.hostname);
       let html = applyMeta(readIndexTemplate(), meta);
       // Поддомен магазина: сообщаем SPA, какую витрину открыть на '/'.
-      if (meta.shopSlug) {
+      // shopHost выставляется и для неизвестного поддомена, чтобы SPA показала
+      // «Магазин не найден», а не главную OkiOk.
+      if (meta.shopHost) {
         // `<` экранируем: JSON.stringify не защищает от `</script>` внутри slug.
-        const boot = `<script>window.__OK_SHOP_SLUG__=${JSON.stringify(String(meta.shopSlug)).replace(/</g, '\\u003c')};</script>`;
+        const slugBoot = meta.shopSlug
+          ? `window.__OK_SHOP_SLUG__=${JSON.stringify(String(meta.shopSlug)).replace(/</g, '\\u003c')};`
+          : '';
+        const boot = `<script>window.__OK_SHOP_HOST__=true;${slugBoot}</script>`;
         html = html.replace('</head>', `${boot}\n  </head>`);
       }
       res.status(meta.status === 404 ? 404 : 200);

@@ -1,0 +1,9 @@
+[Unit]
+Description=OkiOk: sync Let's Encrypt certificate for shop subdomains
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/okiok-shop-domains-sync
+TimeoutStartSec=200

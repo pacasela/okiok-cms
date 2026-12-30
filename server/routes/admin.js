@@ -14,6 +14,7 @@ import { createNotification } from '../notifications.js';
 import { disconnectUser } from '../ws.js';
 import { resolveComplaintAction } from './operator.js';
 import { isShopDomainsEnabled } from '../shopDomainsEnabled.js';
+import { syncShopDomainsTls } from '../shopDomainsTls.js';
 import { clientIp, logStaffAction } from '../audit.js';
 import { notifySavedSearches } from '../savedSearchNotifier.js';
 import { collectHealth } from '../systemHealth.js';
@@ -1076,6 +1077,15 @@ router.post(
       }
 
       await client.query('COMMIT');
+      // После коммита: выпускаем/расширяем сертификат для нового поддомена
+      // и перезагружаем nginx. Ошибка SSL не откатывает одобрение — таймер
+      // okiok-shop-domains-sync.timer повторит попытку автоматически.
+      let tls;
+      try {
+        tls = await syncShopDomainsTls();
+      } catch (tlsErr) {
+        tls = { ok: false, error: tlsErr?.message || 'Не удалось обновить SSL-сертификат' };
+      }
       res.json({
         request: approved,
         domain: {
@@ -1084,6 +1094,7 @@ router.post(
           status: 'active',
           expires_at: domainExpiresAt,
         },
+        tls,
       });
     } catch (err) {
       if (err?.code === '23505') {
@@ -1106,8 +1117,8 @@ router.post(
         userId,
         type: 'domain',
         title: 'Адрес магазина одобрен',
-        message: `https://${context.subdomain}.okiok.ru подключён`
-          + (domainExpiresAt ? ` до ${domainExpiresAt.toLocaleDateString('ru-RU')}` : ' навсегда'),
+        message: `Адрес магазина одобрен: https://${context.subdomain}.okiok.ru`
+          + (domainExpiresAt ? ` (до ${domainExpiresAt.toLocaleDateString('ru-RU')})` : ' (навсегда)'),
         link: '/dashboard/company',
       }).catch(() => {});
     }

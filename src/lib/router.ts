@@ -3,6 +3,7 @@ import { useEffect, useState, useCallback } from 'react';
 declare global {
   interface Window {
     __OK_SHOP_SLUG__?: string;
+    __OK_SHOP_HOST__?: boolean;
   }
 }
 
@@ -29,6 +30,7 @@ function legacyHashPath(): string | null {
 
 function parseLocation(): Route {
   // Магазин на поддомене (company.okiok.ru): корень отдаёт магазин по slug из index.html.
+  const shopHost = window.__OK_SHOP_HOST__ === true;
   const shopSlug = window.__OK_SHOP_SLUG__;
   const legacy = legacyHashPath();
   if (legacy) {
@@ -40,9 +42,11 @@ function parseLocation(): Route {
     }
     return parsePath(legacy);
   }
-  if (shopSlug && (window.location.pathname === '/' || window.location.pathname === '')) {
+  if (shopHost && (window.location.pathname === '/' || window.location.pathname === '')) {
+    // Поддомен магазина: найден — открываем витрину, не найден — 404 магазина
+    // (а не главную OkiOk, несмотря на HTTP 404 от сервера).
     return {
-      path: `/company/${encodeURIComponent(shopSlug)}`,
+      path: shopSlug ? `/company/${encodeURIComponent(shopSlug)}` : '/shop-not-found',
       params: {},
       query: new URLSearchParams(window.location.search),
     };

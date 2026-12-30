@@ -347,6 +347,10 @@ function AppContent() {
           {moduleContent}
         </AppLayout>
       );
+  } else if (path === '/shop-not-found') {
+    // Поддомен магазина не найден/освободился: показываем 404 магазина,
+    // а не главную OkiOk.
+    page = <NotFoundPage settings={settings} categories={categories} shopMode />;
   } else {
     // 404 внутри AppLayout (шапка/нижняя навигация на всех страницах) +
     // явный meta robots=noindex в самом компоненте.

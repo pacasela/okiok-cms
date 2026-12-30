@@ -274,6 +274,7 @@ export async function resolveMeta(pathname, hostname = '') {
           url: `https://${host}/`,
           status: 404,
           noindex: true,
+          shopHost: true,
         };
       }
       return {
@@ -282,6 +283,7 @@ export async function resolveMeta(pathname, hostname = '') {
         url: `https://${host}/`,
         status: 200,
         shopSlug: shop.slug,
+        shopHost: true,
         noindex: false,
       };
     }

@@ -1,0 +1,4 @@
+# Разрешаем сервису okiok (пользователь ubuntu) запускать только этот
+# скрипт синхронизации сертификатов без пароля. Устанавливается в
+# /etc/sudoers.d/okiok-shop-domains с правами 0440.
+ubuntu ALL=(root) NOPASSWD: /usr/local/bin/okiok-shop-domains-sync

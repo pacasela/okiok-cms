@@ -3459,8 +3459,12 @@ function AdminDomainsQueue() {
   async function approve(id: string) {
     setBusyId(id);
     try {
-      await approveShopDomain(id);
-      toast.success('Заявка одобрена — адрес подключён');
+      const result = await approveShopDomain(id);
+      if (result.tls && result.tls.ok === false) {
+        toast.info('Заявка одобрена. SSL-сертификат выпускается — адрес заработает в течение пары минут');
+      } else {
+        toast.success('Заявка одобрена — адрес подключён');
+      }
       if (detailId === id) setDetailId(null);
       await load();
     } catch (e: LegacyAny) {
