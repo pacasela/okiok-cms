@@ -1,7 +1,7 @@
 import pool from './db.js';
 import { Expo } from 'expo-server-sdk';
 import { sendToUser } from './ws.js';
-import { sendRuStorePush, deleteRuStoreToken } from './rustorePush.js';
+import { sendRuStorePush, deleteRuStoreToken, userHasSupportPush } from './rustorePush.js';
 import { isMailEnabled, isSmtpConfigured, sendAdminNotificationEmail } from './mailer.js';
 
 const expo = new Expo();
@@ -182,7 +182,7 @@ export async function getGlobalNotificationSettings() {
  * channel preference). Returns the created row or null when the channel is off.
  * All delivery channels fan out from here: push, ntfy, browser Push, e-mail.
  */
-export async function createNotification({ userId, type = 'message', title = '', message = '', link = '' }) {
+export async function createNotification({ userId, type = 'message', title = '', message = '', link = '', staffTarget = false }) {
   const settings = await getNotificationSettings(userId);
 
   if (!settings.site) return null;
@@ -193,13 +193,29 @@ export async function createNotification({ userId, type = 'message', title = '',
     [userId, type, title, message, link || null]
   );
 
+  // Админские/модераторские уведомления при установленном Support-приложении
+  // не дублируем в основной клиент. Проверяем один раз: есть ли у сотрудника
+  // support-токен и настроен ли support-проект RuStore.
+  const preferSupportPush = staffTarget === true && await userHasSupportPush(userId);
+
   // Send Expo push notification (fire-and-forget)
-  sendExpoPush(userId, title, message, { type, link: link || '' }).catch(() => {});
+  if (!preferSupportPush) {
+    sendExpoPush(userId, title, message, { type, link: link || '' }).catch(() => {});
+  }
 
   // Send RuStore push notification to native Android clients (fire-and-forget).
   // Токены RuStore не проходят Expo.isExpoPushToken(), поэтому раньше они
   // молча отбрасывались и приложение на Android не получало уведомлений.
-  sendRuStorePush(userId, title, message, { type, link: link || '' }, deleteRuStoreToken).catch(() => {});
+  // staffTarget + preferSupport: если у сотрудника есть Support-приложение,
+  // админские/модераторские push уходят только в него, а не в основное.
+  sendRuStorePush(
+    userId,
+    title,
+    message,
+    { type, link: link || '' },
+    deleteRuStoreToken,
+    { preferSupport: staffTarget === true },
+  ).catch(() => {});
 
   // Send ntfy push notification (fire-and-forget)
   sendNtfy(userId, title, message, { type, link: link || '' }).catch(() => {});
@@ -237,6 +253,7 @@ export async function sendAdminNotifications({ type = 'message', title = '', mes
         title,
         message,
         link,
+        staffTarget: true,
       });
       if (n) created.push(n);
     }
@@ -285,6 +302,7 @@ export async function sendStaffNotifications({ type = 'message', title = '', mes
       title,
       message,
       link,
+      staffTarget: true,
     });
     if (n) created.push(n);
   }

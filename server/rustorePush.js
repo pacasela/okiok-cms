@@ -239,6 +239,47 @@ async function postMessage(payload, token, projectName = DEFAULT_PROJECT) {
   }
 }
 
+/** Настроены ли ключи RuStore-проекта Support-приложения на сервере. */
+export function isSupportPushConfigured() {
+  return Boolean(PROJECTS.support.id && PROJECTS.support.token);
+}
+
+/**
+ * Установлено ли у пользователя Support-приложение (по зарегистрированному
+ * push-токену проекта support). Используется, чтобы не дублировать
+ * админские/модераторские уведомления в основном приложении.
+ */
+export async function userHasSupportPush(userId) {
+  if (!isSupportPushConfigured()) return false;
+  try {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM push_tokens
+        WHERE user_id = $1 AND project = 'support' AND platform IN ('android', 'rustore')
+        LIMIT 1`,
+      [userId],
+    );
+    return rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Выбирает токены RuStore для доставки.
+ *
+ * Для админских/модераторских уведомлений (`preferSupport: true`) при
+ * установленном Support-приложении (у пользователя есть токен проекта
+ * `support`) push идёт только в Support, чтобы не дублироваться в основном
+ * приложении. Если Support-проект не настроен на сервере или support-токена
+ * нет — падаем обратно на все токены (уведомление не теряется).
+ */
+export function pickRuStoreTokensForDelivery(tokens, { preferSupport = false, supportConfigured = false } = {}) {
+  const list = Array.isArray(tokens) ? tokens : [];
+  if (!preferSupport || !supportConfigured) return list;
+  const support = list.filter((t) => t && t.project === 'support');
+  return support.length ? support : list;
+}
+
 /**
  * Рассылает уведомление всем устройствам пользователя.
  *
@@ -251,8 +292,10 @@ async function postMessage(payload, token, projectName = DEFAULT_PROJECT) {
  * @param {string} body
  * @param {{type?: string, link?: string}} data
  * @param {(token: string) => Promise<void>} onInvalid удаление протухшего токена
+ * @param {{preferSupport?: boolean}} [options] preferSupport — staff-уведомление:
+ *        при наличии Support-приложения слать push только в него.
  */
-export async function sendRuStorePush(userId, title, body, data = {}, onInvalid = null) {
+export async function sendRuStorePush(userId, title, body, data = {}, onInvalid = null, options = {}) {
   if (!rustorePushConfigured) return;
 
   try {
@@ -270,17 +313,27 @@ export async function sendRuStorePush(userId, title, body, data = {}, onInvalid 
     const rustoreTokens = tokens.filter((t) => t.token && !isExpoToken(t.token));
     if (!rustoreTokens.length) return;
 
+    const selected = pickRuStoreTokensForDelivery(rustoreTokens, {
+      preferSupport: options?.preferSupport === true,
+      supportConfigured: isSupportPushConfigured(),
+    });
+    if (options?.preferSupport === true && selected.length !== rustoreTokens.length) {
+      console.log(
+        `[rustore] staff push только в Support (${selected.length}/${rustoreTokens.length}) для пользователя ${userId}`,
+      );
+    }
+
     const results = await Promise.all(
-      rustoreTokens.map((t) => sendToToken(t.token, title, body, data, t.project)),
+      selected.map((t) => sendToToken(t.token, title, body, data, t.project)),
     );
 
     const sent = results.filter((r) => r === 'sent').length;
     if (sent) {
-      console.log(`[rustore] отправлено ${sent}/${rustoreTokens.length} устройствам пользователя ${userId}: "${title}"`);
+      console.log(`[rustore] отправлено ${sent}/${selected.length} устройствам пользователя ${userId}: "${title}"`);
     }
 
     if (onInvalid) {
-      const dead = rustoreTokens.filter((_, i) => results[i] === 'invalid');
+      const dead = selected.filter((_, i) => results[i] === 'invalid');
       for (const token of dead) {
         await onInvalid(token).catch(() => {});
       }
