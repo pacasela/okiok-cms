@@ -180,7 +180,7 @@ export function ReviewsSection({
 
   return (
     <div className="card p-5">
-      <h3 className="mb-4 font-display text-lg text-cream-50">Отзывы {targetLabel}</h3>
+      <h3 className="mb-4 font-display text-lg text-[color:var(--text)]">Отзывы {targetLabel}</h3>
 
       {/* Рейтинг */}
       <div className="mb-5 flex flex-wrap items-center gap-5">
@@ -191,21 +191,21 @@ export function ReviewsSection({
               <Star key={s} size={16} className={cn('fill-gold-400 text-gold-400', s > Math.round(avg) && 'opacity-30')} />
             ))}
           </div>
-          <p className="mt-1 text-xs text-cream-100/70">{total} отзывов</p>
+          <p className="mt-1 text-xs text-[color:var(--muted)]">{total} отзывов</p>
         </div>
 
         {total > 0 && (
           <div className="min-w-[180px] flex-1 space-y-1">
             {dist.map((d) => (
               <div key={d.star} className="flex items-center gap-2 text-xs">
-                <span className="w-8 shrink-0 text-cream-100/70">{d.star} ★</span>
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
+                <span className="w-8 shrink-0 text-[color:var(--muted)]">{d.star} ★</span>
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[color:var(--container)]">
                   <div
                     className="h-full rounded-full bg-gold-400"
                     style={{ width: `${total ? (d.count / total) * 100 : 0}%` }}
                   />
                 </div>
-                <span className="w-6 shrink-0 text-right text-cream-100/60">{d.count}</span>
+                <span className="w-6 shrink-0 text-right text-[color:var(--muted)]">{d.count}</span>
               </div>
             ))}
           </div>
@@ -220,11 +220,11 @@ export function ReviewsSection({
 
       {/* Форма */}
       {showForm && (
-        <div className="mb-5 rounded-xl border border-white/10 bg-ink-800/50 p-4">
+        <div className="mb-5 rounded-xl border border-[color:var(--outline)] bg-[color:var(--low)] p-4">
           <div className="mb-3 flex gap-1">
             {[1, 2, 3, 4, 5].map((s) => (
               <button key={s} type="button" onClick={() => setRating(s)} aria-label={`Оценка ${s}`}>
-                <Star size={26} className={cn('transition-colors', s <= rating ? 'fill-gold-400 text-gold-400' : 'text-white/25')} />
+                <Star size={26} className={cn('transition-colors', s <= rating ? 'fill-gold-400 text-gold-400' : 'text-[color:var(--outline)]')} />
               </button>
             ))}
           </div>
@@ -253,22 +253,22 @@ export function ReviewsSection({
       {/* Список отзывов */}
       {loading ? (
         <div className="space-y-3">
-          {[1, 2, 3].map((i) => <div key={i} className="h-20 animate-pulse rounded-xl bg-ink-800/60" />)}
+          {[1, 2, 3].map((i) => <div key={i} className="h-20 animate-pulse rounded-xl bg-[color:var(--low)]" />)}
         </div>
       ) : reviews.length === 0 ? (
-        <div className="py-8 text-center text-sm text-cream-100/60">Пока нет отзывов</div>
+        <div className="py-8 text-center text-sm text-[color:var(--muted)]">Пока нет отзывов</div>
       ) : (
         <div className="space-y-3">
           {reviews.map((r) => (
-            <div key={r.id} className="rounded-xl border border-white/10 bg-ink-800/40 p-4">
+            <div key={r.id} className="rounded-xl border border-[color:var(--outline)] bg-[color:var(--low)] p-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gold-500/15 text-sm font-bold text-gold-300">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gold-500/15 text-sm font-bold text-[color:var(--primary)]">
                     {r.reviewer_name?.[0] ?? '?'}
                   </div>
                   <div>
-                    <p className="text-sm font-semibold text-cream-50">{r.reviewer_name ?? 'Пользователь'}</p>
-                    <p className="text-xs text-cream-100/60">{formatDate(r.created_at)}</p>
+                    <p className="text-sm font-semibold text-[color:var(--text)]">{r.reviewer_name ?? 'Пользователь'}</p>
+                    <p className="text-xs text-[color:var(--muted)]">{formatDate(r.created_at)}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -280,7 +280,7 @@ export function ReviewsSection({
                   {user && user.id === r.reviewer_id && (
                     <button
                       onClick={() => openEdit(r)}
-                      className="text-cream-100/40 transition-colors hover:text-gold-400"
+                      className="text-[color:var(--muted)] transition-colors hover:text-gold-400"
                       title="Редактировать отзыв"
                       aria-label="Редактировать отзыв"
                     >
@@ -290,7 +290,7 @@ export function ReviewsSection({
                   {user && (user.id === r.reviewer_id || isAdmin) && (
                     <button
                       onClick={() => setDeleteFor(r)}
-                      className="text-cream-100/40 transition-colors hover:text-coral-400"
+                      className="text-[color:var(--muted)] transition-colors hover:text-[color:var(--error)]"
                       title="Удалить отзыв"
                       aria-label="Удалить отзыв"
                     >
@@ -300,7 +300,7 @@ export function ReviewsSection({
                   {user && user.id !== r.reviewer_id && (
                     <button
                       onClick={() => setComplainFor(r)}
-                      className="text-cream-100/40 transition-colors hover:text-coral-400"
+                      className="text-[color:var(--muted)] transition-colors hover:text-[color:var(--error)]"
                       title="Пожаловаться на отзыв"
                     >
                       <Flag size={14} />
@@ -308,18 +308,18 @@ export function ReviewsSection({
                   )}
                 </div>
               </div>
-              {r.title && <p className="mt-2 font-semibold text-cream-50">{r.title}</p>}
-              {r.comment && <p className="mt-1 whitespace-pre-wrap text-sm text-cream-100/80">{r.comment}</p>}
+              {r.title && <p className="mt-2 font-semibold text-[color:var(--text)]">{r.title}</p>}
+              {r.comment && <p className="mt-1 whitespace-pre-wrap text-sm text-[color:var(--muted)]">{r.comment}</p>}
 
               {/* Ответ компании */}
               {r.response ? (
-                <div className="mt-3 rounded-lg border-l-2 border-gold-400/50 bg-white/5 p-3">
+                <div className="mt-3 rounded-lg border-l-2 border-gold-400/50 bg-[color:var(--low)] p-3">
                   <p className="flex items-center gap-1 text-xs font-semibold text-gold-400">
                     <MessageSquare size={12} /> Ответ компании
                   </p>
-                  <p className="mt-1 text-sm text-cream-100/80">{r.response}</p>
+                  <p className="mt-1 text-sm text-[color:var(--muted)]">{r.response}</p>
                   {r.responded_at && (
-                    <p className="mt-1 text-[10px] text-cream-100/50">{formatDate(r.responded_at)}</p>
+                    <p className="mt-1 text-[10px] text-[color:var(--muted)]">{formatDate(r.responded_at)}</p>
                   )}
                   {(canRespond || isAdmin) && (
                     <div className="mt-2 flex gap-4 text-xs">
@@ -331,7 +331,7 @@ export function ReviewsSection({
                       </button>
                       <button
                         onClick={() => handleDeleteResponse(r)}
-                        className="text-coral-400 hover:underline"
+                        className="text-[color:var(--error)] hover:underline"
                       >
                         Удалить
                       </button>
@@ -426,7 +426,7 @@ export function ReviewsSection({
 
       {/* Удаление отзыва */}
       <Modal open={!!deleteFor} onClose={() => setDeleteFor(null)} title="Удалить отзыв?" size="sm">
-        <p className="mb-4 text-sm text-cream-100/80">
+        <p className="mb-4 text-sm text-[color:var(--muted)]">
           Отзыв исчезнет из публичного списка и перестанет влиять на рейтинг. Действие необратимо.
         </p>
         <div className="flex gap-2">

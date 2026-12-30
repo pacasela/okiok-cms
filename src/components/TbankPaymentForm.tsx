@@ -106,13 +106,13 @@ export function TbankPaymentForm({ terminalKey, amount, onClose, onSuccess, onFa
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="relative mx-4 w-full max-w-md rounded-2xl bg-ink-800 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+      <div className="relative mx-4 w-full max-w-md rounded-2xl bg-[color:var(--surface)] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[color:var(--outline)] px-6 py-4">
           <div>
-            <h3 className="text-lg font-semibold text-cream-50">Оплата</h3>
-            <p className="text-sm text-cream-100/60">{amount} ₽</p>
+            <h3 className="text-lg font-semibold text-[color:var(--text)]">Оплата</h3>
+            <p className="text-sm text-[color:var(--muted)]">{amount} ₽</p>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-cream-100/50 hover:bg-white/10 hover:text-cream-50">
+          <button onClick={onClose} className="rounded-lg p-1.5 text-[color:var(--muted)] hover:bg-[color:var(--low)] hover:text-[color:var(--text)]">
             <X size={20} />
           </button>
         </div>
@@ -120,14 +120,14 @@ export function TbankPaymentForm({ terminalKey, amount, onClose, onSuccess, onFa
         {loading && (
           <div className="flex flex-col items-center justify-center py-10">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#34d399] border-t-transparent" />
-            <p className="mt-3 text-sm text-cream-100/60">Загрузка способов оплаты...</p>
+            <p className="mt-3 text-sm text-[color:var(--muted)]">Загрузка способов оплаты...</p>
           </div>
         )}
 
         {error && (
           <div className="px-6 py-8 text-center">
-            <p className="text-sm text-red-400">{error}</p>
-            <button onClick={onClose} className="mt-4 text-sm text-cream-100/60 hover:text-cream-50">Закрыть</button>
+            <p className="text-sm text-[color:var(--error)]">{error}</p>
+            <button onClick={onClose} className="mt-4 text-sm text-[color:var(--muted)] hover:text-[color:var(--text)]">Закрыть</button>
           </div>
         )}
 

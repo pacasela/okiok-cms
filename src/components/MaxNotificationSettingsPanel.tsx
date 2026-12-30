@@ -101,16 +101,16 @@ export function MaxNotificationSettingsPanel() {
     setSaving(false);
   }
 
-  if (loading) return <div className="h-40 animate-pulse rounded-xl bg-ink-800/60" />;
+  if (loading) return <div className="h-40 animate-pulse rounded-xl bg-[color:var(--low)]" />;
 
   const primary = accounts.find((a) => a.is_primary) ?? accounts[0];
 
   return (
     <div className="card p-5">
-      <h3 className="mb-4 font-semibold text-cream-50">Уведомления в MAX</h3>
+      <h3 className="mb-4 font-semibold text-[color:var(--text)]">Уведомления в MAX</h3>
 
       {/* Linking */}
-      <div className="mb-5 rounded-xl border border-white/10 bg-ink-800/40 p-4">
+      <div className="mb-5 rounded-xl border border-[color:var(--outline)] bg-[color:var(--low)] p-4">
         {linked && primary ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -118,10 +118,10 @@ export function MaxNotificationSettingsPanel() {
                 <Link2 size={18} />
               </div>
               <div>
-                <p className="flex items-center gap-1.5 text-sm font-semibold text-cream-50">
+                <p className="flex items-center gap-1.5 text-sm font-semibold text-[color:var(--text)]">
                   <Check size={14} className="text-emerald-400" /> Подключено
                 </p>
-                <p className="text-xs text-cream-100/70">
+                <p className="text-xs text-[color:var(--muted)]">
                   {primary.max_username || primary.max_first_name || 'MAX пользователь'}
                 </p>
               </div>
@@ -141,11 +141,11 @@ export function MaxNotificationSettingsPanel() {
                 className="mx-auto mb-3 rounded-lg bg-white"
               />
             )}
-            <p className="mb-2 text-sm text-cream-100/80">Откройте бота в MAX и нажмите «Старт»:</p>
+            <p className="mb-2 text-sm text-[color:var(--muted)]">Откройте бота в MAX и нажмите «Старт»:</p>
             <a href={linkSession.link} target="_blank" rel="noreferrer" className="break-all text-xs text-blue-400">
               {linkSession.link}
             </a>
-            <p className="mt-2 text-xs text-cream-100/60">Ожидаем подтверждение…</p>
+            <p className="mt-2 text-xs text-[color:var(--muted)]">Ожидаем подтверждение…</p>
             <button
               onClick={() => {
                 setLinking(false);
@@ -160,12 +160,12 @@ export function MaxNotificationSettingsPanel() {
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-cream-100/70">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[color:var(--container)] text-[color:var(--muted)]">
                 <MessageCircle size={18} />
               </div>
               <div>
-                <p className="text-sm font-medium text-cream-100/80">MAX не подключён</p>
-                <p className="text-xs text-cream-100/50">Привяжите аккаунт, чтобы получать уведомления</p>
+                <p className="text-sm font-medium text-[color:var(--muted)]">MAX не подключён</p>
+                <p className="text-xs text-[color:var(--muted)]">Привяжите аккаунт, чтобы получать уведомления</p>
               </div>
             </div>
             <button onClick={handleLink} className="btn-primary shrink-0">
@@ -176,16 +176,16 @@ export function MaxNotificationSettingsPanel() {
       </div>
 
       {/* Toggle */}
-      <label className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-800/40 p-3">
+      <label className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[color:var(--outline)] bg-[color:var(--low)] p-3">
         <div>
-          <p className="text-sm font-medium text-cream-50">Получать уведомления в MAX</p>
-          <p className="text-xs text-cream-100/60">Общий переключатель канала</p>
+          <p className="text-sm font-medium text-[color:var(--text)]">Получать уведомления в MAX</p>
+          <p className="text-xs text-[color:var(--muted)]">Общий переключатель канала</p>
         </div>
         <button
           type="button"
           onClick={() => setSettings({ ...settings, max_enabled: !settings.max_enabled })}
           aria-pressed={settings.max_enabled}
-          className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', settings.max_enabled ? 'bg-blue-500' : 'bg-white/15')}
+          className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', settings.max_enabled ? 'bg-blue-500' : 'bg-[color:var(--outline)]')}
         >
           <span className={cn('absolute top-1 h-5 w-5 rounded-full bg-white transition-all', settings.max_enabled ? 'left-6' : 'left-1')} />
         </button>

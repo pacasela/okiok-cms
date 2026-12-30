@@ -53,14 +53,14 @@ export function NotificationSettingsPanel() {
     { key: 'email' as const, label: 'Email', desc: 'Письма на почту (позже)', icon: Mail },
   ];
 
-  if (loading) return <div className="h-24 animate-pulse rounded-xl bg-ink-800/60" />;
+  if (loading) return <div className="h-24 animate-pulse rounded-xl bg-[color:var(--low)]" />;
 
   return (
-    <div className="card divide-y divide-white/10">
+    <div className="card divide-y divide-[color:var(--outline)]">
       <div className="flex items-center gap-3 p-4">
         <Globe size={18} className="text-gold-400" />
-        <h3 className="font-semibold text-cream-50">Каналы уведомлений</h3>
-        {saving && <span className="ml-auto text-xs text-cream-100/50">Сохранение...</span>}
+        <h3 className="font-semibold text-[color:var(--text)]">Каналы уведомлений</h3>
+        {saving && <span className="ml-auto text-xs text-[color:var(--muted)]">Сохранение...</span>}
       </div>
       {items.map((item) => {
         const Icon = item.icon;
@@ -68,10 +68,10 @@ export function NotificationSettingsPanel() {
         return (
           <div key={item.key} className="flex items-center justify-between gap-4 p-4">
             <div className="flex items-start gap-3">
-              <Icon size={18} className={cn('mt-0.5', value ? 'text-gold-400' : 'text-cream-100/40')} />
+              <Icon size={18} className={cn('mt-0.5', value ? 'text-gold-400' : 'text-[color:var(--muted)]')} />
               <div>
-                <p className="font-medium text-cream-50">{item.label}</p>
-                <p className="text-xs text-cream-100/60">{item.desc}</p>
+                <p className="font-medium text-[color:var(--text)]">{item.label}</p>
+                <p className="text-xs text-[color:var(--muted)]">{item.desc}</p>
               </div>
             </div>
             <button
@@ -80,7 +80,7 @@ export function NotificationSettingsPanel() {
               aria-pressed={value}
               className={cn(
                 'relative h-7 w-12 shrink-0 rounded-full transition-colors',
-                value ? 'bg-gold-400' : 'bg-white/15'
+                value ? 'bg-gold-400' : 'bg-[color:var(--outline)]'
               )}
             >
               <span
