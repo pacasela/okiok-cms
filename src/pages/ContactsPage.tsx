@@ -19,8 +19,10 @@ export function ContactsPage({ settings, categories, onSearch }: ContactsPagePro
 
   const name = settings?.contact_name || 'Организация не указана';
   const inn = settings?.contact_inn || '';
-  const email = settings?.contact_email || '';
-  const phone = settings?.contact_phone || '';
+  const email = (settings?.contact_email || '').trim();
+  const rawPhone = (settings?.contact_phone || '').trim();
+  // Заглушка из старых настроек не должна показываться посетителям (как в приложении).
+  const phone = rawPhone.replace(/\D/g, '') === '78000000000' ? '' : rawPhone;
   const phoneClean = phone.replace(/[^+\d]/g, '');
 
   return (
