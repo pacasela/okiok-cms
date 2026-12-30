@@ -14,15 +14,17 @@ export default defineConfig({
       // Значки лежат в public/ и попадают в precache по globPatterns ниже
       includeAssets: [],
       manifest: {
-        name: 'Городская витрина',
-        short_name: 'Витрина',
+        name: 'OkiOk — доска объявлений',
+        short_name: 'OkiOk',
         description:
-          'Живая доска объявлений города: товары, недвижимость, авто и услуги. Каждое объявление — экспонат витрины.',
+          'Доска объявлений OkiOk: товары, недвижимость, авто, услуги и магазины. Покупайте и продавайте рядом.',
         start_url: '/',
+        scope: '/',
         display: 'standalone',
-        background_color: '#1a1a1a',
-        theme_color: '#1a1a1a',
+        background_color: '#f9f9ff',
+        theme_color: '#415f91',
         lang: 'ru',
+        categories: ['shopping', 'business'],
         icons: [
           // Обычные иконки
           {

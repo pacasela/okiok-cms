@@ -1,0 +1,8 @@
+[Unit]
+Description=OkiOk: daily PostgreSQL backup (board_main)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/okiok-db-backup
+TimeoutStartSec=900
