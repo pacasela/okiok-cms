@@ -368,6 +368,8 @@ export async function fetchPromotions(): Promise<Promotion[]> {
 export interface FetchListingsOptions {
   categorySlug?: string;
   city?: string;
+  /** Регион (slug или несколько через запятую) — для SEO-лендингов. */
+  region?: string;
   search?: string;
   priceMin?: number;
   priceMax?: number;
@@ -414,6 +416,7 @@ export async function fetchListings(opts: FetchListingsOptions = {}): Promise<{ 
   const params = new URLSearchParams();
   if (opts.categorySlug) params.set('categorySlug', opts.categorySlug);
   if (opts.city) params.set('city', opts.city);
+  if (opts.region) params.set('region', opts.region);
   if (opts.search) params.set('search', opts.search);
   if (opts.priceMin !== undefined) params.set('priceMin', String(opts.priceMin));
   if (opts.priceMax !== undefined) params.set('priceMax', String(opts.priceMax));
@@ -3596,15 +3599,29 @@ export interface SeoLanding {
   category_slug?: string | null;
 }
 
+export interface SeoLandingRelated {
+  slug: string;
+  h1: string;
+}
+
 /** Публичные данные посадочной страницы (/l/:slug). */
 export async function fetchSeoLanding(slug: string): Promise<SeoLanding | null> {
+  const data = await fetchSeoLandingWithRelated(slug);
+  return data?.landing ?? null;
+}
+
+/** Посадочная страница + ссылки на другие подборки (внутренняя перелинковка). */
+export async function fetchSeoLandingWithRelated(
+  slug: string
+): Promise<{ landing: SeoLanding; related: SeoLandingRelated[] } | null> {
   try {
-    const data = await apiRequest<{ landing: SeoLanding }>(
+    const data = await apiRequest<{ landing: SeoLanding; related?: SeoLandingRelated[] }>(
       'GET',
       `/seo-landings/${encodeURIComponent(slug)}`,
       { notifyOnError: false }
     );
-    return data.landing;
+    if (!data?.landing) return null;
+    return { landing: data.landing, related: Array.isArray(data.related) ? data.related : [] };
   } catch {
     return null;
   }

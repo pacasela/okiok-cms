@@ -3,6 +3,9 @@ import pool from '../db.js';
 import { auth, adminOnly, asyncHandler } from '../auth.js';
 import { isUuid } from '../errors.js';
 import { slugify, uniqueSlug } from '../utils/slugify.js';
+import cache from '../cache.js';
+import { syncAutoSeoLandings } from '../seoLandingsAuto.js';
+import { pingIndexNow } from '../seoIndexNow.js';
 
 /**
  * SEO-посадочные страницы: /l/:slug
@@ -71,6 +74,21 @@ async function defaultH1({ category_id, city, filter_key, filter_value }) {
 
 /* ------------------------------ публично ------------------------------ */
 
+// POST /api/seo-landings/admin/sync — пересобрать авто-кластер SEO-страниц
+// (ДНР/ЛНР/Крым/новые регионы, города, категории) и сбросить кэш sitemap.
+router.post(
+  '/admin/sync',
+  auth,
+  adminOnly,
+  asyncHandler(async (_req, res) => {
+    const count = await syncAutoSeoLandings(pool);
+    cache.del('seo:sitemap');
+    const { rows: all } = await pool.query('SELECT slug FROM seo_landings WHERE is_active = true LIMIT 1000');
+    void pingIndexNow(['/', '/sitemap.xml', ...all.map((r) => `/l/${r.slug}`)]);
+    res.json({ ok: true, count, indexed: all.length });
+  })
+);
+
 // GET /api/seo-landings/:slug
 router.get(
   '/:slug',
@@ -85,7 +103,14 @@ router.get(
       [req.params.slug]
     );
     if (!rows.length) return res.status(404).json({ error: 'Страница не найдена' });
-    res.json({ landing: rows[0] });
+    const { rows: related } = await pool.query(
+      `SELECT slug, h1 FROM seo_landings
+        WHERE is_active = true AND slug <> $1
+        ORDER BY views_count DESC, updated_at DESC
+        LIMIT 10`,
+      [req.params.slug]
+    );
+    res.json({ landing: rows[0], related });
   })
 );
 
@@ -143,6 +168,8 @@ router.post(
       [slug, data.category_id, data.city, data.filter_key, data.filter_value,
         data.h1, data.title, data.description, data.text_body, data.is_active ?? true]
     );
+    cache.del('seo:sitemap');
+    void pingIndexNow([`/l/${rows[0].slug}`]);
     res.status(201).json({ landing: rows[0] });
   })
 );
@@ -167,6 +194,8 @@ router.patch(
         data.h1, data.title, data.description, data.text_body,
         data.is_active, req.params.id]
     );
+    cache.del('seo:sitemap');
+    if (rows[0]?.is_active) void pingIndexNow([`/l/${rows[0].slug}`]);
     res.json({ landing: rows[0] });
   })
 );
@@ -180,6 +209,7 @@ router.delete(
     if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Некорректный id' });
     const { rowCount } = await pool.query('DELETE FROM seo_landings WHERE id = $1', [req.params.id]);
     if (!rowCount) return res.status(404).json({ error: 'Страница не найдена' });
+    cache.del('seo:sitemap');
     res.json({ message: 'Страница удалена' });
   })
 );

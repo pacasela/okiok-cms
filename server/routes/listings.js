@@ -217,6 +217,22 @@ function buildListingsQuery(q) {
     params.push(`%${q.city}%`);
     p++;
   }
+  // Фильтр по региону (SEO-лендинги «Доска объявлений ДНР/ЛНР/Крым/...»):
+  // принимает slug региона, несколько slug через запятую или название.
+  if (q.region) {
+    const regionRaw = String(q.region).trim().toLowerCase();
+    const regionSlugs = regionRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (regionSlugs.length) {
+      where.push(`EXISTS (
+        SELECT 1 FROM cities rc
+        JOIN regions rr ON rr.id = rc.region_id
+        WHERE (rr.slug = ANY($${p}::text[]) OR lower(rr.name) = lower($${p}::text))
+          AND lower(trim(l.city)) = lower(rc.name)
+      )`);
+      params.push(regionSlugs);
+      p++;
+    }
+  }
   // VIP: ?featured=true оставляет только их (страница «Смотреть все VIP»),
   // ?excludeFeatured=true убирает их из обычной ленты, чтобы они не
   // дублировались с VIP-каруселью на главной.

@@ -17,9 +17,9 @@ import pool from './db.js';
 import cache, { TTL } from './cache.js';
 
 const SITE = process.env.PUBLIC_SITE_URL || 'https://okiok.ru';
-const DEFAULT_TITLE = 'Городская витрина — объявления и магазины города';
+const DEFAULT_TITLE = 'Доска объявлений OkiOk — купить и продать товары и услуги';
 const DEFAULT_DESCRIPTION =
-  'Доска объявлений и социальная торговая площадка: товары, недвижимость, авто, услуги, магазины и видео-шопсы.';
+  'Бесплатная доска объявлений OkiOk: купить и продать авто, недвижимость, электронику, товары и услуги. ДНР, ЛНР, Крым, новые регионы и другие города России.';
 
 // Страницы, которые не должны попадать в индекс: личный кабинет, служебные
 // разделы и формы авторизации.
@@ -243,6 +243,215 @@ async function metaForStore(userId) {
   });
 }
 
+/** Серверный SEO-блок главной: заголовок, описание и ссылки на региональные подборки. */
+function homeSeoHtml() {
+  const links = [
+    ['doska-obyavleniy-dnr', 'Доска объявлений ДНР'],
+    ['doska-obyavleniy-lnr', 'Доска объявлений ЛНР'],
+    ['doska-obyavleniy-krym', 'Доска объявлений Крым'],
+    ['doska-obyavleniy-novye-regiony', 'Доска объявлений — новые регионы'],
+    ['kupit-dnr', 'Купить в ДНР'],
+    ['prodat-dnr', 'Продать в ДНР'],
+    ['doska-obyavleniy-donetsk', 'Доска объявлений Донецк'],
+    ['doska-obyavleniy-lugansk', 'Доска объявлений Луганск'],
+    ['doska-obyavleniy-simferopol', 'Доска объявлений Симферополь'],
+    ['doska-obyavleniy-sevastopol', 'Доска объявлений Севастополь'],
+    ['avto-dnr', 'Автомобили в ДНР'],
+    ['nedvizhimost-krym', 'Недвижимость Крым'],
+  ];
+  return `<article class="ok-seo-static" style="max-width:1100px;margin:0 auto;padding:24px 16px;font-family:system-ui,Segoe UI,Arial,sans-serif;line-height:1.55">`
+    + '<h1>Доска объявлений OkiOk — купить и продать товары и услуги</h1>'
+    + '<p>OkiOk — бесплатная доска объявлений: автомобили, недвижимость, электроника, одежда, товары для дома, работа и услуги. Размещайте объявления бесплатно и находите предложения в своём городе.</p>'
+    + `<nav aria-label="Доска объявлений по регионам"><h2>Объявления по регионам</h2><ul class="ok-seo-list">${links.map(([slug, title]) => `<li><a href="/l/${slug}">${title}</a></li>`).join('')}</ul></nav>`
+    + '</article>';
+}
+
+/** Объявления для серверного SEO-блока лендинга (/l/:slug). */
+async function landingListings(landing, limit = 12) {
+  const where = ["l.status IN ('active','boosted')", "l.type = 'regular'"];
+  const params = [];
+  let p = 1;
+  if (landing.filter_key === 'region' && landing.filter_value) {
+    const slugs = String(landing.filter_value)
+      .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (slugs.length) {
+      where.push(`EXISTS (
+        SELECT 1 FROM cities rc
+        JOIN regions rr ON rr.id = rc.region_id
+        WHERE (rr.slug = ANY($${p}::text[]) OR lower(rr.name) = lower($${p}::text))
+          AND lower(trim(l.city)) = lower(rc.name)
+      )`);
+      params.push(slugs);
+      p++;
+    }
+  }
+  if (landing.city) {
+    where.push(`l.city ILIKE $${p}`);
+    params.push(`%${landing.city}%`);
+    p++;
+  }
+  if (landing.category_id) {
+    where.push(`l.category_id IN (
+      WITH RECURSIVE tree AS (
+        SELECT id FROM categories WHERE id = $${p}
+        UNION ALL
+        SELECT c.id FROM categories c JOIN tree t ON c.parent_id = t.id
+      )
+      SELECT id FROM tree
+    )`);
+    params.push(landing.category_id);
+    p++;
+  }
+  const { rows } = await pool.query(
+    `SELECT l.title, l.slug, l.price, l.currency, l.city
+       FROM listings l
+      WHERE ${where.join(' AND ')}
+      ORDER BY (l.is_featured = true AND l.featured_until > now()) DESC,
+               l.updated_at DESC
+      LIMIT ${limit}`,
+    params
+  );
+  return rows;
+}
+
+/**
+ * SEO-лендинг /l/:slug: мета, серверный HTML (заголовок, текст, объявления,
+ * ссылки на другие подборки), JSON-LD CollectionPage + BreadcrumbList +
+ * FAQPage + ItemList. Нужен, чтобы Яндекс видел контент без выполнения JS.
+ */
+async function metaForLanding(slug) {
+  return cached(`landing:${slug}`, TTL.SHORT, async () => {
+    const { rows } = await pool.query(
+      `SELECT s.id, s.slug, s.category_id, s.city, s.filter_key, s.filter_value,
+              s.h1, s.title, s.description, s.text_body, s.updated_at,
+              c.name AS category_name, c.slug AS category_slug
+         FROM seo_landings s
+         LEFT JOIN categories c ON c.id = s.category_id
+        WHERE s.slug = $1 AND s.is_active = true
+        LIMIT 1`,
+      [slug]
+    );
+    const landing = rows[0];
+    if (!landing) return null;
+
+    const [listings, otherLandings] = await Promise.all([
+      landingListings(landing).catch(() => []),
+      pool.query(
+        `SELECT slug, h1 FROM seo_landings
+          WHERE is_active = true AND slug <> $1
+          ORDER BY views_count DESC, updated_at DESC
+          LIMIT 10`,
+        [slug]
+      ).then((r) => r.rows).catch(() => []),
+    ]);
+
+    const h1 = landing.h1 || 'Подборка объявлений';
+    const description = truncate(
+      landing.description
+        || `${h1}: актуальные объявления с фото и ценами на доске объявлений OkiOk.`
+    );
+    const url = `${SITE}/l/${encodeURIComponent(landing.slug)}`;
+    const paragraphs = String(landing.text_body || '')
+      .split(/\n+/).map((x) => x.trim()).filter(Boolean);
+
+    // Вопросы для FAQPage и видимого блока (уникальны для типа страницы).
+    const isRegion = landing.filter_key === 'region';
+    const wherePhrase = landing.city
+      ? `в ${landing.city}`
+      : (h1.toLowerCase().includes('крым') ? 'в Крыму'
+        : h1.toLowerCase().includes('днр') ? 'в ДНР'
+          : h1.toLowerCase().includes('лнр') ? 'в ЛНР'
+            : 'в вашем регионе');
+    const faq = [
+      {
+        q: `Как разместить объявление ${wherePhrase} на OkiOk?`,
+        a: 'Зарегистрируйтесь, нажмите «Разместить», выберите категорию, добавьте фото, описание и цену. Публикация обычного объявления бесплатна.',
+      },
+      {
+        q: `Сколько стоит подать объявление ${wherePhrase}?`,
+        a: 'Размещение обычных объявлений на доске OkiOk бесплатно. Платные услуги нужны только для дополнительного продвижения: поднятия в топ, VIP или выделения цветом.',
+      },
+      {
+        q: isRegion || landing.city
+          ? 'Можно ли купить и продать товар без комиссии?'
+          : 'Как найти нужное объявление?',
+        a: isRegion || landing.city
+          ? 'Да, OkiOk позволяет покупателям и продавцам общаться напрямую в чате и договариваться о сделке без комиссии площадки.'
+          : 'Используйте поиск и фильтры по категории, городу, цене и характеристикам — они помогут быстро найти подходящие предложения.',
+      },
+    ];
+
+    // Серверный HTML внутри #root: виден поисковикам без JS, затем React
+    // заменяет содержимое при гидратации (createRoot().render()).
+    const esc = escapeHtml;
+    const listingHtml = listings.length
+      ? `<h2>Свежие объявления</h2><ul class="ok-seo-list">${listings.map((l) => {
+          const price = formatPrice(l.price, l.currency);
+          const title = esc(l.title || 'Объявление');
+          return `<li><a href="/product/${encodeURIComponent(l.slug)}">${title}</a> — ${esc(price)}${l.city ? `, ${esc(l.city)}` : ''}</li>`;
+        }).join('')}</ul>`
+      : '<p>Объявления в этом разделе появляются по мере публикации — добавьте своё первым.</p>';
+    const linksHtml = otherLandings.length
+      ? `<nav class="ok-seo-links" aria-label="Другие подборки"><h2>Смотрите также</h2><ul class="ok-seo-list">${otherLandings.map((l) => `<li><a href="/l/${encodeURIComponent(l.slug)}">${esc(l.h1 || l.slug)}</a></li>`).join('')}</ul></nav>`
+      : '';
+    const faqHtml = `<h2>Частые вопросы</h2>${faq.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}`;
+    const textHtml = paragraphs.map((t) => `<p>${esc(t)}</p>`).join('');
+
+    const seoHtml = `<article class="ok-seo-static" style="max-width:1100px;margin:0 auto;padding:24px 16px;font-family:system-ui,Segoe UI,Arial,sans-serif;line-height:1.55">`
+      + `<h1>${esc(h1)}</h1>${textHtml}${listingHtml}${faqHtml}${linksHtml}</article>`;
+
+    const graph = [
+      {
+        '@type': 'CollectionPage',
+        '@id': `${url}#page`,
+        name: h1,
+        description,
+        url,
+        inLanguage: 'ru-RU',
+        isPartOf: { '@type': 'WebSite', name: 'OkiOk', url: `${SITE}/` },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Главная', item: `${SITE}/` },
+          { '@type': 'ListItem', position: 2, name: h1, item: url },
+        ],
+      },
+      {
+        '@type': 'FAQPage',
+        mainEntity: faq.map((f) => ({
+          '@type': 'Question',
+          name: f.q,
+          acceptedAnswer: { '@type': 'Answer', text: f.a },
+        })),
+      },
+    ];
+    if (listings.length) {
+      graph.push({
+        '@type': 'ItemList',
+        numberOfItems: listings.length,
+        itemListElement: listings.map((l, i) => ({
+          '@type': 'ListItem',
+          position: i + 1,
+          url: `${SITE}/product/${encodeURIComponent(l.slug)}`,
+          name: l.title || 'Объявление',
+        })),
+      });
+    }
+
+    return {
+      title: landing.title || `${h1} | OkiOk`,
+      description,
+      url,
+      status: 200,
+      noindex: false,
+      type: 'website',
+      seoHtml,
+      structuredData: { '@context': 'https://schema.org', '@graph': graph },
+    };
+  });
+}
+
 /**
  * Возвращает метаданные для конкретного пути.
  * status = 404 означает, что такой страницы нет и её нельзя индексировать.
@@ -315,13 +524,14 @@ export async function resolveMeta(pathname, hostname = '') {
       // Для такого общего названия используем отдельный заголовок.
       const isGenericName = !siteName || /^объявлени/i.test(siteName);
       const title = isGenericName
-        ? 'Объявления и магазины — городская витрина OkiOk'
-        : `${siteName} — объявления, магазины и видео-шопсы`;
+        ? 'Доска объявлений OkiOk — купить и продать товары и услуги'
+        : `${siteName} — доска объявлений: купить и продать`;
       return {
         title,
-        description: truncate(settings.hero_subtitle || DEFAULT_DESCRIPTION),
+        description: DEFAULT_DESCRIPTION,
         url: `${SITE}/`,
         status: 200,
+        seoHtml: homeSeoHtml(),
       };
     }
     return { ...staticMeta, url: `${SITE}${path}`, status: 200 };
@@ -343,6 +553,10 @@ export async function resolveMeta(pathname, hostname = '') {
   if ((m = path.match(/^\/store\/([^/]+)$/))) {
     const meta = await metaForStore(decodeURIComponent(m[1])).catch(() => null);
     return meta || { title: 'Продавец не найден | OkiOk', description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 404, noindex: true };
+  }
+  if ((m = path.match(/^\/l\/([^/]+)$/))) {
+    const meta = await metaForLanding(decodeURIComponent(m[1])).catch(() => null);
+    return meta || { title: 'Страница не найдена | OkiOk', description: DEFAULT_DESCRIPTION, url: `${SITE}${path}`, status: 404, noindex: true };
   }
 
   return {
@@ -430,7 +644,13 @@ export function applyMeta(template, meta) {
     extra.push(`<script type="application/ld+json">${json}</script>`);
   }
 
-  return html.replace('</head>', `${extra.join('\n    ')}\n  </head>`);
+  let out = html.replace('</head>', `${extra.join('\n    ')}\n  </head>`);
+  // Серверный SEO-контент (например, для /l/:slug): вставляется в #root до
+  // загрузки JS, чтобы поисковые роботы видели заголовок, текст и ссылки.
+  if (meta.seoHtml) {
+    out = out.replace('<!--OKI_SEO_HTML-->', () => meta.seoHtml);
+  }
+  return out;
 }
 
 /** Читает index.html из dist с проверкой mtime (переживает пересборку). */

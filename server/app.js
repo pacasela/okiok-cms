@@ -14,6 +14,8 @@ import cookieParser from 'cookie-parser';
 import initWebSocket from './ws.js';
 import pool from './db.js';
 import { resolveMeta, applyMeta, createTemplateReader } from './html-meta.js';
+import { syncAutoSeoLandings, autoLandingDefinitions } from './seoLandingsAuto.js';
+import { pingIndexNow } from './seoIndexNow.js';
 import { startExpiryTimer, expireNow } from './expiryTimer.js';
 import { startProfileDeletionTimer, processPendingDeletions } from './profileDeletion.js';
 import { registerCronJob } from './cronRegistry.js';
@@ -347,6 +349,24 @@ const moduleSystem = await initRuntimeModules({
   adminOnly,
   asyncHandler,
 });
+
+// Автоматический SEO-кластер (ДНР, ЛНР, Крым, новые регионы, города и
+// категории) поддерживается в актуальном состоянии при каждом старте.
+try {
+  const autoSeoCount = await syncAutoSeoLandings(pool);
+  console.log(`[seo] auto landings synced: ${autoSeoCount}`);
+  // Автоматически сообщаем Яндексу (IndexNow) о главной и SEO-лендингах.
+  // Не блокируем старт сервера и не падаем при недоступности Яндекса.
+  void pingIndexNow([
+    '/',
+    '/sitemap.xml',
+    ...autoLandingDefinitions().map((d) => `/l/${d.slug}`),
+  ]).then((r) => {
+    if (r && !r.skipped) console.log(`[seo] IndexNow: ok=${r.ok} status=${r.status ?? '-'} count=${r.count ?? 0}`);
+  });
+} catch (err) {
+  console.warn('[seo] auto landings sync skipped:', err?.message);
+}
 
 // --- API routes ---
 // Каждый ресурс регистрируется под двумя путями:

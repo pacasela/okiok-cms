@@ -3,7 +3,7 @@ import { AppLayout } from '@/components/AppLayout';
 import { ListingGrid } from '@/components/ListingGrid';
 import { useSEO } from '@/lib/seo';
 import { useListings } from '@/hooks/useListings';
-import { fetchSeoLanding, trackSeoLandingView, type SeoLanding } from '@/lib/api';
+import { fetchSeoLandingWithRelated, trackSeoLandingView, type SeoLanding, type SeoLandingRelated } from '@/lib/api';
 import { navigate } from '@/lib/router';
 import type { SiteSettings, Category } from '@/lib/types';
 
@@ -20,16 +20,19 @@ interface SeoLandingPageProps {
  */
 export function SeoLandingPage({ slug, settings, categories, onSearch }: SeoLandingPageProps) {
   const [landing, setLanding] = useState<SeoLanding | null>(null);
+  const [related, setRelated] = useState<SeoLandingRelated[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchSeoLanding(slug).then((l) => {
+    setRelated([]);
+    fetchSeoLandingWithRelated(slug).then((data) => {
       if (cancelled) return;
-      setLanding(l);
+      setLanding(data?.landing ?? null);
+      setRelated(data?.related ?? []);
       setLoading(false);
-      if (l) void trackSeoLandingView(slug);
+      if (data?.landing) void trackSeoLandingView(slug);
     });
     return () => {
       cancelled = true;
@@ -43,18 +46,19 @@ export function SeoLandingPage({ slug, settings, categories, onSearch }: SeoLand
     description: landing?.description ?? 'Подборка объявлений по категории, городу и фильтрам.',
   });
 
-  const listOptions = useMemo(
-    () => ({
+  const listOptions = useMemo(() => {
+    const isRegion = landing?.filter_key === 'region' && !!landing?.filter_value;
+    return {
       categorySlug: landing?.category_slug ?? undefined,
       city: landing?.city || undefined,
+      region: isRegion ? landing!.filter_value! : undefined,
       categoryFilters:
-        landing?.filter_key && landing?.filter_value
+        !isRegion && landing?.filter_key && landing?.filter_value
           ? { [landing.filter_key]: landing.filter_value }
           : undefined,
       limit: 20,
-    }),
-    [landing]
-  );
+    };
+  }, [landing]);
   const { listings, total, loading: listLoading, loadingMore, hasMore, loadMore } = useListings(listOptions);
 
   const paragraphs = (landing?.text_body || '')
@@ -118,6 +122,30 @@ export function SeoLandingPage({ slug, settings, categories, onSearch }: SeoLand
                   <p key={i}>{p}</p>
                 ))}
               </div>
+            )}
+
+            {related.length > 0 && (
+              <nav aria-label="Другие подборки" style={{ marginTop: 24 }}>
+                <h2 style={{ fontSize: 18, marginBottom: 10 }}>Смотрите также</h2>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {related.map((r) => {
+                    const href = `/l/${encodeURIComponent(r.slug)}`;
+                    return (
+                      <a
+                        key={r.slug}
+                        href={href}
+                        className="ok-chip"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigate(href);
+                        }}
+                      >
+                        {r.h1 || r.slug}
+                      </a>
+                    );
+                  })}
+                </div>
+              </nav>
             )}
           </>
         )}
