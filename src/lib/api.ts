@@ -1,7 +1,7 @@
 import type { LegacyAny, LegacyAnyRecord, LegacyAnyArray } from '@/lib/legacyTypes';
 import { get, post, patch, put, del, apiRequest, getApiUrl } from '@/lib/http';
 import type { SiteTemplate } from '@/lib/templates';
-import { Category, CategoryFilter, Listing, Profile, SiteSettings, Promotion, Company, CompanyStory, CompanyPost, ShopFeedItem, Conversation, Message, Notification, NotificationSettings, AdminNotificationSettings, PaymentProvider, PaymentTransaction, Review, ReviewComplaint, CompanyMember, UserStory, Broadcast, RatingAggregate, PaidService, CompanyServiceOrder, MyCompany, ShopPromotion, CompanyCategory, CompanyShopInfo, ForumCategory, ForumTopic, ForumPost, TeamRole, TeamMember, AccessInfo, CompanyVerificationStatus, CompanyVerificationRequest, CompanyVerificationInfo, CompanyVerificationAdminItem, CompanyVerificationDetail } from '@/lib/types';
+import { Category, CategoryFilter, Listing, Profile, SiteSettings, Promotion, Company, CompanyStory, CompanyPost, ShopFeedItem, Conversation, Message, Notification, NotificationSettings, AdminNotificationSettings, PaymentProvider, PaymentTransaction, Review, ReviewComplaint, CompanyMember, UserStory, Broadcast, RatingAggregate, PaidService, CompanyServiceOrder, MyCompany, ShopPromotion, CompanyCategory, CompanyShopInfo, ForumCategory, ForumTopic, ForumPost, TeamRole, TeamMember, AccessInfo, CompanyVerificationStatus, CompanyVerificationRequest, CompanyVerificationInfo, CompanyVerificationAdminItem, CompanyVerificationDetail, UserRole } from '@/lib/types';
 
 const TOKEN_KEY = 'board_token';
 
@@ -1566,6 +1566,20 @@ export async function fetchAdminUsers(): Promise<Profile[]> {
 
 export async function updateAdminUser(id: string, payload: { role?: string; is_blocked?: boolean; verified?: boolean; phone_verified?: boolean }): Promise<Profile> {
   const data = await patch<{ user: Profile }>(`/admin/users/${encodeURIComponent(id)}`, payload, getToken() ?? undefined);
+  return data.user;
+}
+
+export interface CreateAdminUserPayload {
+  email: string;
+  password: string;
+  name?: string;
+  phone?: string;
+  role: UserRole;
+}
+
+/** Быстрое создание аккаунта из админки (сотрудник поддержки, админ и др.). */
+export async function createAdminUser(payload: CreateAdminUserPayload): Promise<Profile> {
+  const data = await post<{ user: Profile }>('/admin/users', payload, getToken() ?? undefined);
   return data.user;
 }
 

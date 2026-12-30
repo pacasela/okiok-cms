@@ -1,5 +1,5 @@
 import type { LegacyAnyRecord } from '@/lib/legacyTypes';
-export type UserRole = 'user' | 'business' | 'admin' | 'operator' | 'company_owner' | 'company_moderator';
+export type UserRole = 'user' | 'business' | 'admin' | 'operator' | 'senior_operator' | 'company_owner' | 'company_moderator';
 
 export interface SocialLink {
   platform: string;

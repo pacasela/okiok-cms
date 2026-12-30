@@ -14,7 +14,7 @@ import {
 } from '@/lib/api';
 import { formatPrice, formatDate, formatDateTime, getStatusLabel, getStatusColor, cn, slugify } from '@/lib/utils';
 import { safeAttachmentUrl, safeExternalUrl } from '@/lib/url';
-import { LayoutDashboard, Users, FileText, FolderTree, Settings, TrendingUp, Eye, Ban, Check, Trash2, Edit, Plus, Save, Search, Shield, Tag, Store, Bot, Map, LifeBuoy, Bell, Mail as MailIcon, Send, CreditCard, Wallet, AlertTriangle, Star, Gavel, X, Car, Home, Briefcase, Wrench, Tv, Smartphone, Laptop, Shirt, TreePine, PawPrint, Baby, Music, Package, Building, Dumbbell, Book, Dog, Cat, Zap, ExternalLink, Globe, RefreshCw, Sparkles } from 'lucide-react';
+import { LayoutDashboard, Users, UserPlus, FileText, FolderTree, Settings, TrendingUp, Eye, Ban, Check, Trash2, Edit, Plus, Save, Search, Shield, Tag, Store, Bot, Map, LifeBuoy, Bell, Mail as MailIcon, Send, CreditCard, Wallet, AlertTriangle, Star, Gavel, X, Car, Home, Briefcase, Wrench, Tv, Smartphone, Laptop, Shirt, TreePine, PawPrint, Baby, Music, Package, Building, Dumbbell, Book, Dog, Cat, Zap, ExternalLink, Globe, RefreshCw, Sparkles } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { AdminParserPage, AdminRegionsPage } from '@/pages/AdminParserPage';
 const ICON_MAP: Record<string, LucideIcon> = {
@@ -43,6 +43,7 @@ import { AdminClassification } from '@/components/admin/AdminClassification';
 import { AdminHealth } from '@/components/admin/AdminHealth';
 import { AdminCron } from '@/components/admin/AdminCron';
 import { AdminSeoLandings } from '@/components/admin/AdminSeoLandings';
+import { CreateAccountModal } from '@/components/admin/CreateAccountModal';
 import { VerifiedIcon } from '@/components/VerifiedIcon';
 import { AdminPushSetup } from '@/components/AdminPushSetup';
 
@@ -682,6 +683,7 @@ function AdminUsers() {
   const [users, setUsers] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
 
   const load = useCallback(() => {
     let cancelled = false;
@@ -747,12 +749,17 @@ function AdminUsers() {
 
   return (
     <div>
-      <div className="mb-4">
-        <div className="relative max-w-md">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[220px] flex-1 max-w-md">
           <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-cream-100/60" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Поиск пользователей..." className="input pl-10" />
         </div>
+        <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+          <UserPlus size={16} /> Создать аккаунт
+        </button>
       </div>
+
+      <CreateAccountModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={load} />
 
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
@@ -794,8 +801,9 @@ function AdminUsers() {
                   >
                     <option value="user">Пользователь</option>
                     <option value="business">Бизнес</option>
-                    <option value="operator">Оператор</option>
-                    <option value="admin">Админ</option>
+                    <option value="operator">Оператор поддержки</option>
+                    <option value="senior_operator">Старший оператор</option>
+                    <option value="admin">Администратор</option>
                   </select>
                 </td>
                 <td className="p-3 text-xs text-cream-100/80">{formatDate(u.created_at)}</td>

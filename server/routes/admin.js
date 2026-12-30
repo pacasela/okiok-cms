@@ -1,4 +1,5 @@
 import express from 'express';
+import bcrypt from 'bcryptjs';
 import pool from '../db.js';
 import { signDocumentList } from '../lib/privateFiles.js';
 import { auth, adminOnly, asyncHandler } from '../auth.js';
@@ -19,6 +20,7 @@ import { clientIp, logStaffAction } from '../audit.js';
 import { notifySavedSearches } from '../savedSearchNotifier.js';
 import { collectHealth } from '../systemHealth.js';
 import { listCronJobs, runCronJob } from '../cronRegistry.js';
+import { normalizeNewAccountInput } from '../adminAccounts.js';
 
 const router = express.Router();
 router.use(auth, adminOnly);
@@ -180,6 +182,60 @@ router.get(
       pendingListingsList: pendingListings.rows,
       openDisputesList: openDisputes.rows,
     });
+  })
+);
+
+// POST /api/admin/users — быстрое создание аккаунта администратором.
+// Используется для оперативного создания сотрудников поддержки, админов и
+// обычных пользователей из веб-админки. Email сразу подтверждён, чтобы
+// сотрудник мог войти без письма; пароль возвращается администратору один раз
+// (в БД хранится только bcrypt-хэш).
+router.post(
+  '/users',
+  asyncHandler(async (req, res) => {
+    const parsed = normalizeNewAccountInput(req.body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const { email, password, role, name, phone } = parsed.value;
+
+    const existing = await pool.query(
+      'SELECT id FROM profiles WHERE lower(email) = lower($1) LIMIT 1',
+      [email]
+    );
+    if (existing.rowCount > 0) {
+      return res.status(409).json({ error: 'Пользователь с таким email уже существует' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    let created;
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO profiles
+           (email, password_hash, name, phone, role, email_verified, email_verified_at, is_blocked)
+         VALUES ($1, $2, $3, $4, $5, true, now(), false)
+         RETURNING id, email, name, phone, role, business_name, is_blocked, verified,
+                   phone_verified, rating, balance, held_amount, email_verified, created_at`,
+        [email, passwordHash, name, phone, role]
+      );
+      created = rows[0];
+    } catch (err) {
+      // Гонка двух параллельных запросов на один email: уникальный индекс
+      // profiles_email_unique(lower(email)) вернёт 23505.
+      if (err?.code === '23505') {
+        return res.status(409).json({ error: 'Пользователь с таким email уже существует' });
+      }
+      throw err;
+    }
+
+    await logStaffAction({
+      actor: req.user,
+      action: 'staff.create',
+      entityType: 'staff',
+      entityId: created.id,
+      details: { email: created.email, role: created.role, name: created.name },
+      ip: clientIp(req),
+    });
+
+    res.status(201).json({ user: created });
   })
 );
 
