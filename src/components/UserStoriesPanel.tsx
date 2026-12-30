@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { Plus, Trash2, Eye, Film, Clock } from 'lucide-react';
 import { toast } from '@/components/Toast';
 import { useAuth } from '@/lib/auth';
+import { navigate } from '@/lib/router';
 import {
   getUserStories, createUserStory, deleteUserStory, extendUserStory, uploadFile,
   fetchStoryQuota, fetchCategories, createListing, fetchCategoryFilters,
@@ -354,6 +355,13 @@ export function UserStoriesPanel({ onStoryCreated }: UserStoriesPanelProps) {
               </label>
             )}
             <p className="mt-1.5 text-[11px] text-[var(--muted)]">До {VIDEO_MAX_SECONDS} сек, до {VIDEO_MAX_MB} МБ</p>
+            <button
+              type="button"
+              onClick={() => navigate('/rules')}
+              className="mt-1 text-[11px] text-[var(--muted)] underline decoration-dotted underline-offset-2 hover:text-[var(--primary)]"
+            >
+              Правила размещения и видео-шопсов
+            </button>
           </div>
 
           <input

@@ -2959,6 +2959,26 @@ function CompanyStoriesPanel({ companyId, company, onChanged }: {
           </label>
         </div>
 
+        <div style={{ marginBottom: 10 }}>
+          <button
+            type="button"
+            onClick={() => navigate('/rules')}
+            style={{
+              padding: 0,
+              border: 0,
+              background: 'none',
+              cursor: 'pointer',
+              fontSize: 12,
+              color: 'var(--muted)',
+              textDecoration: 'underline',
+              textDecorationStyle: 'dotted',
+              textUnderlineOffset: 2,
+            }}
+          >
+            Правила размещения и видео-шопсов
+          </button>
+        </div>
+
         <div className="ok-form-actions">
           <button type="button" className="btn btn-primary" disabled={!storyUrl || publishing} onClick={() => void publish()}>
             <Plus size={15} /> {publishing ? 'Публикуем…' : 'Опубликовать'}

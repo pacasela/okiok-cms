@@ -1145,6 +1145,23 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
               <p className="ok-eyebrow">{editId ? 'Редактирование' : 'Новая публикация'}</p>
               <h1>{editId ? 'Редактировать объявление' : 'Подать объявление'}</h1>
               <p>Заполните информацию — после проверки объявление появится в поиске.</p>
+              <button
+                type="button"
+                onClick={() => navigate('/rules')}
+                style={{
+                  marginTop: 4,
+                  padding: 0,
+                  border: 0,
+                  background: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12.5,
+                  color: 'var(--muted)',
+                  textDecoration: 'underline',
+                  textUnderlineOffset: 2,
+                }}
+              >
+                Ознакомиться с правилами подачи объявления
+              </button>
             </div>
           </div>
 
@@ -1478,6 +1495,21 @@ export function CreateListingPage({ settings, categories, editId }: CreateListin
                           После отправки объявление проходит модерацию и появится на сайте после одобрения администратором.{' '}
                           {settings?.rules ?? 'Соблюдайте правила площадки. Запрещён спам, обман и незаконные товары.'}
                         </p>
+                        <button
+                          type="button"
+                          onClick={() => navigate('/rules')}
+                          style={{
+                            marginTop: 6,
+                            padding: 0,
+                            border: 0,
+                            background: 'none',
+                            cursor: 'pointer',
+                            fontSize: 12,
+                            color: 'var(--primary)',
+                          }}
+                        >
+                          Подробные правила и запрещённые товары →
+                        </button>
                       </div>
                     </div>
                   )}
