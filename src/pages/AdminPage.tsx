@@ -37,7 +37,6 @@ import { HomeBuilder } from '@/components/admin/HomeBuilder';
 import { AdminTemplatesPanel } from '@/components/admin/AdminTemplates';
 import { AdminModules } from '@/components/admin/AdminModules';
 import { AdminStorePanel } from '@/components/admin/AdminStore';
-import { AdminTeam } from '@/components/admin/AdminTeam';
 import { AdminSidebar, AdminTopbar, type AdminSection } from '@/components/admin/AdminSidebar';
 import { AdminClassification } from '@/components/admin/AdminClassification';
 import { AdminHealth } from '@/components/admin/AdminHealth';
@@ -59,7 +58,6 @@ const SECTION_MAP: Record<string, AdminSection> = {
   ads: 'ads', categories: 'categories', classification: 'classification', companies: 'companies',
   'companies-mod': 'companies-mod', complaints: 'complaints', reviews: 'reviews',
   stories: 'stories', users: 'users', telegram: 'telegram', max: 'max',
-  team: 'team',
   support: 'support', 'paid-services': 'paid-services', domains: 'domains', payments: 'payments',
   parser: 'parser', regions: 'regions', settings: 'settings', stats: 'stats',
   health: 'health',
@@ -285,7 +283,6 @@ function AdminQuickReplies() {
             {section === 'complaints' && <AdminReviewComplaintsTab />}
             {section === 'broadcasts' && <AdminBroadcastsPanel />}
             {section === 'max' && <AdminMaxPanel />}
-            {section === 'team' && <AdminTeam />}
             {section === 'stories' && <AdminStoriesTab />}
             {section === 'categories' && <AdminCategories categories={categories} refresh={refreshCategories} />}
             {section === 'classification' && <AdminClassification />}
@@ -749,6 +746,11 @@ function AdminUsers() {
 
   return (
     <div>
+      <p style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--muted)', marginBottom: 10 }}>
+        Единое управление ролями: <b>Администратор</b> — полный доступ к админке и OkiOk Support;
+        <b> Старший оператор</b> и <b>Оператор поддержки</b> — доступ к Support; <b>Бизнес</b> — аккаунт компании/магазина;
+        <b> Пользователь</b> — обычный аккаунт.
+      </p>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="relative min-w-[220px] flex-1 max-w-md">
           <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-cream-100/60" />

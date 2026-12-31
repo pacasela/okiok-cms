@@ -20,6 +20,8 @@ ssh/
 *.key
 *.p12
 server/.sensitive-key
+# Публичный корневой сертификат Russian Trusted Root CA (нужен для TLS GigaChat, не секрет)
+!server/russian-trusted-root-ca.pem
 
 # Build output & logs / backups (могут содержать данные и секреты)
 dist/
