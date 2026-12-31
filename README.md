@@ -2,6 +2,8 @@
 
 Веб-приложение (SPA + REST API) для публикации и поиска объявлений: категории, профили, компании/магазины, чаты, избранное, продвижение, административная панель. Хранение данных — PostgreSQL.
 
+**Текущая версия: 1.1.0** — что изменилось, см. [CHANGELOG.md](CHANGELOG.md).
+
 Установка **полностью ручная**: интерактивного установщика нет. Все шаги описаны ниже.
 
 ## Быстрый старт
@@ -210,16 +212,17 @@ okiok/
 | `TELEGRAM_WEBHOOK_SECRET` | нет | Секрет webhook Telegram |
 | `ALLOW_TEST_PAYMENTS` | нет | Тестовые платежи (только не-production) |
 
-## 15. Обновление
+## 15. Как обновиться (5 шагов)
 
 ```bash
-cd okiok
-git pull
-npm install
-npm run migrate
-npm run build
-# перезапустите процесс (pm2 restart board-api или systemctl)
+pg_dump "$DATABASE_URL" > backup_$(date +%F).sql   # 1. копия базы (или своя строка подключения)
+git pull --ff-only                                  # 2. свежий код; .env и uploads не трогаются
+npm install && npm run build                        # 3. зависимости и сборка фронтенда
+npm run migrate                                     # 4. новые миграции (идемпотентно)
+sudo systemctl restart okiok                        # 5. перезапуск (или pm2 restart board-api)
 ```
+
+Перед обновлением всегда делайте `pg_dump`: `.env` и `server/uploads/` в git не хранятся и при `git pull` не перезаписываются.
 
 ## 16. Резервное копирование
 
