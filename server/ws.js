@@ -404,6 +404,22 @@ export default function initWebSocket(server) {
           break;
         }
 
+        case 'typing': {
+          // «Печатает…»: транслируем только в комнату диалога, на которую
+          // сокет уже подписан (доступ проверен canSubscribe при subscribe).
+          const id = String(msg.conversationId || '');
+          if (!id) break;
+          const key = roomKey('conversation', id);
+          const members = rooms.get(key);
+          if (!members || !members.has(ws)) break;
+          broadcastToRoom('conversation', id, {
+            type: 'typing',
+            conversationId: id,
+            userId: ws.userId,
+          });
+          break;
+        }
+
         case 'place_bid': {
           // Аукционы и торговля по ним удалены из продукта.
           send(ws, { type: 'error', message: 'Аукционы больше не поддерживаются' });
